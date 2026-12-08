@@ -1,9 +1,8 @@
-# User interface and alarm logic. Independent of the board: wecker.yaml supplies
-# the display, touch, a time source with id "clk", the lights "backlight" and
-# "alarm_led" (RGB) and the scripts of webradio.yaml.
+# Alarm clock for the Sunton ESP32-2432S024R (CYD 2.4"), landscape.
+# This is the file to build: esphome run CYD-Alarm-Clock.yaml
 
 substitutions:
-  # First-boot location; wecker.yaml overrides it, the settings page changes it
+  # Location on first boot; later changed on the device or in Home Assistant
   latitude: "51.05"
   longitude: "13.74"
   glyphs: " !%()+,-./0123456789:<>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß°·#$&'*;=@_|éèêëáàâíìîóòôúùûçñÉÈÁÀ–’…"
@@ -11,10 +10,154 @@ substitutions:
   font_digits: "gfonts://Barlow Condensed@600"
   font_icons: "https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf"
 
-packages:
-  alarm1: !include {file: alarm.yaml, vars: {n: 1}}
-  alarm2: !include {file: alarm.yaml, vars: {n: 2}}
-  alarm3: !include {file: alarm.yaml, vars: {n: 3}}
+esphome:
+  name: wecker
+  friendly_name: Wecker
+  min_version: 2026.11.0
+
+esp32:
+  board: esp32dev
+  flash_mode: qio          # faster flash access speeds up drawing
+  flash_frequency: 80MHz
+  framework:
+    type: esp-idf
+    advanced:
+      flash_chip: generic
+      minimum_chip_revision: "3.1"
+      sram1_as_iram: true   # about 40 kB more heap; flash once via USB
+    sdkconfig_options:
+      # The media player asks for network buffers meant for PSRAM boards
+      CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "8"
+      CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "16"
+      CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "16"
+      CONFIG_ESP_WIFI_RX_BA_WIN: "6"
+      CONFIG_ESP_WIFI_TX_BA_WIN: "6"
+      CONFIG_LWIP_TCP_WND_DEFAULT: "11520"
+      CONFIG_LWIP_TCP_SND_BUF_DEFAULT: "5760"
+      CONFIG_LWIP_TCP_RECVMBOX_SIZE: "16"
+      CONFIG_LWIP_TCPIP_RECVMBOX_SIZE: "32"
+      # Frees the TLS buffers between records (no PSRAM on this board)
+      CONFIG_MBEDTLS_DYNAMIC_BUFFER: "y"
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    encryption:   # uses the api encryption key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none   # avoids audio dropouts
+  ap:
+    ssid: wecker
+    password: !secret wifi_ap_password
+  on_connect:
+    - lvgl.widget.update:
+        id: wk_ic_wifi
+        text_color: 0x8C95A8
+    - delay: 5s
+    - script.execute: wk_weather_fetch
+  on_disconnect:
+    - lvgl.widget.update:
+        id: wk_ic_wifi
+        text_color: 0x3A3F4B
+
+captive_portal:
+
+preferences:
+  flash_write_interval: 5min
+
+time:
+  # Home Assistant's time if the API is connected; sntp otherwise, or until it is.
+  # Both set the same system clock, so whichever last gets a valid time wins.
+  - platform: homeassistant
+    id: clk
+    timezone: Europe/Berlin
+    on_time_sync:
+      - script.execute: wk_show
+    on_time:
+      - seconds: 0
+        then:
+          - script.execute: wk_minute
+  - platform: sntp
+    id: clk_sntp
+    timezone: Europe/Berlin
+    on_time_sync:
+      - script.execute: wk_show
+
+http_request:
+  timeout: 5s
+
+globals:
+  - id: wk_weather_fails
+    type: int
+    initial_value: "0"
+  - id: wk_art
+    type: int
+    initial_value: "0"          # current standby picture
+  - id: wk_set_page
+    type: int
+    initial_value: "0"
+  - id: wk_sel
+    type: int
+    initial_value: "0"          # slot in the editor, 0-based
+  - id: wk_active
+    type: int
+    initial_value: "-1"         # ringing slot, -1 = test
+  - id: wk_ringing
+    type: bool
+    initial_value: "false"
+  - id: wk_night_view
+    type: bool
+    initial_value: "false"
+  - id: wk_standby_ok
+    type: bool
+    initial_value: "false"
+  - id: wk_peek
+    type: bool
+    initial_value: "false"      # day view opened at night
+  - id: wk_options
+    type: int
+    initial_value: "-1"         # switch states last applied
+  # "Name|URL"; plain http only, TLS does not fit next to the audio decoder
+  - id: wk_stations
+    type: std::vector<std::string>
+    restore_value: false
+    initial_value: |-
+      {
+        "80s80s|http://streams.80s80s.de/web/mp3-192/streams.80s80s.de/",
+        "Klassik Radio|http://live.streams.klassikradio.de/klassikradio-deutschland/stream/mp3",
+        "Toggo Radio|http://radio.toggo.de/live/mp3-128/airable",
+        "BEATS Radio|http://stream.klassikradio.de/beats/mp3"
+      }
+  - id: wk_station
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: wk_bitrate
+    type: int
+    initial_value: "0"
+  - id: wk_sleep_left
+    type: int
+    initial_value: "0"          # minutes, 0 = off
+  - id: wk_prev_volume
+    type: float
+    initial_value: "0.5"        # radio volume during an alarm
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [dac_speaker, icy_info]
+
+# Needed by wk_weather_apply
+json:
 
 # Standby pictures, 160x120 each, shown at double size
 image:
@@ -39,10 +182,26 @@ image:
     type: RGB565
 
 font:
-  - {file: "${font_digits}", id: wk_f_clock, size: 112, bpp: 4, glyphs: "0123456789:-"}
-  - {file: "${font_digits}", id: wk_f_night, size: 146, bpp: 4, glyphs: "0123456789:-"}
-  - {file: "${font_digits}", id: wk_f_temp, size: 50, bpp: 4, glyphs: "0123456789-:°"}
-  - {file: "${font_text}", id: wk_f18, size: 18, bpp: 4, glyphs: "${glyphs}"}
+  - file: "${font_digits}"
+    id: wk_f_clock
+    size: 112
+    bpp: 4
+    glyphs: "0123456789:-"
+  - file: "${font_digits}"
+    id: wk_f_night
+    size: 146
+    bpp: 4
+    glyphs: "0123456789:-"
+  - file: "${font_digits}"
+    id: wk_f_temp
+    size: 50
+    bpp: 4
+    glyphs: "0123456789-:°"
+  - file: "${font_text}"
+    id: wk_f18
+    size: 18
+    bpp: 4
+    glyphs: "${glyphs}"
   - file: "${font_text}"
     id: wk_f13
     size: 13
@@ -52,62 +211,408 @@ font:
     extras:
       - file: "${font_icons}"
         glyphs: ["\U000F005D", "\U000F0045", "\U000F058E", "\U000F050F"]
-  - {file: "${font_digits}", id: wk_f_ring, size: 58, bpp: 4, glyphs: "0123456789:-"}
-  - {file: "${font_digits}", id: wk_f_big, size: 30, bpp: 4, glyphs: "${glyphs}"}
+  - file: "${font_digits}"
+    id: wk_f_ring
+    size: 58
+    bpp: 4
+    glyphs: "0123456789:-"
+  - file: "${font_digits}"
+    id: wk_f_big
+    size: 30
+    bpp: 4
+    glyphs: "${glyphs}"
   # radio controls: previous, next, stop, play, volume -/+, radio, sleep
-  - {file: "${font_icons}", id: wk_f_ctrl, size: 26, bpp: 4, glyphs: ["\U000F04AE", "\U000F04AD", "\U000F04DB", "\U000F040A", "\U000F057F", "\U000F057E", "\U000F0439", "\U000F0594"]}
+  - file: "${font_icons}"
+    id: wk_f_ctrl
+    size: 26
+    bpp: 4
+    glyphs: ["\U000F04AE", "\U000F04AD", "\U000F04DB", "\U000F040A", "\U000F057F", "\U000F057E", "\U000F0439", "\U000F0594"]
   # snooze, close
-  - {file: "${font_icons}", id: wk_f_action, size: 40, bpp: 4, glyphs: ["\U000F068E", "\U000F0156"]}
+  - file: "${font_icons}"
+    id: wk_f_action
+    size: 40
+    bpp: 4
+    glyphs: ["\U000F068E", "\U000F0156"]
   # alarm, snooze, wifi, gear
-  - {file: "${font_icons}", id: wk_f_icon, size: 17, bpp: 4, glyphs: ["\U000F0020", "\U000F068E", "\U000F05A9", "\U000F0493", "\U000F0439", "\U000F0141", "\U000F0142"]}
+  - file: "${font_icons}"
+    id: wk_f_icon
+    size: 17
+    bpp: 4
+    glyphs: ["\U000F0020", "\U000F068E", "\U000F05A9", "\U000F0493", "\U000F0439", "\U000F0141", "\U000F0142"]
   - file: "${font_icons}"
     id: wk_f_weather
     size: 31
     bpp: 4
-    glyphs: ["\U000F0599", "\U000F0594", "\U000F0595", "\U000F0F31", "\U000F0590", "\U000F0591",
-             "\U000F0596", "\U000F0597", "\U000F0598", "\U000F0593"]
+    glyphs: ["\U000F0599", "\U000F0594", "\U000F0595", "\U000F0F31", "\U000F0590", "\U000F0591", "\U000F0596", "\U000F0597", "\U000F0598", "\U000F0593"]
 
-# Needed by wk_weather_apply
-json:
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO27
+  # On-board RGB LED, active low
+  - platform: ledc
+    id: led_r
+    pin:
+      number: GPIO4
+      inverted: true
+  - platform: ledc
+    id: led_g
+    pin:
+      number: GPIO17
+      inverted: true
+  - platform: ledc
+    id: led_b
+    pin:
+      number: GPIO16
+      inverted: true
 
-globals:
-  - {id: wk_art, type: int, initial_value: "0"}          # current standby picture
-  - {id: wk_set_page, type: int, initial_value: "0"}
-  - {id: wk_sel, type: int, initial_value: "0"}          # slot in the editor, 0-based
-  - {id: wk_active, type: int, initial_value: "-1"}      # ringing slot, -1 = test
-  - {id: wk_ringing, type: bool, initial_value: "false"}
-  - {id: wk_night_view, type: bool, initial_value: "false"}
-  - {id: wk_standby_ok, type: bool, initial_value: "false"}
-  - {id: wk_peek, type: bool, initial_value: "false"}    # day view opened at night
-  - {id: wk_options, type: int, initial_value: "-1"}     # switch states last applied
+light:
+  - platform: monochromatic
+    id: backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+  # Only lit while the alarm rings
+  - platform: rgb
+    id: alarm_led
+    red: led_r
+    green: led_g
+    blue: led_b
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 0s
+
+# Display settings as in the radio project; touch is turned by 180 degrees for landscape
+spi:
+  - id: spi_bus
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    miso_pin:
+      number: GPIO12
+      ignore_strapping_warning: true
+
+display:
+  - platform: mipi_spi
+    id: panel
+    model: ESP32-2432S028-7789
+    spi_id: spi_bus
+    cs_pin:
+      number: GPIO15
+      ignore_strapping_warning: true
+    dc_pin:
+      number: GPIO2
+      ignore_strapping_warning: true
+    data_rate: 80MHz    # faster screen updates; use 40MHz if the picture shows glitches
+    color_order: BGR
+    invert_colors: false
+    auto_clear_enabled: false
+    update_interval: never
+    dimensions:
+      width: 320
+      height: 240
+    transform:
+      swap_xy: true
+      mirror_x: true
+      mirror_y: false
+
+touchscreen:
+  platform: xpt2046
+  spi_id: spi_bus
+  cs_pin: GPIO33
+  interrupt_pin: GPIO36
+  threshold: 400
+  calibration:
+    x_min: 270
+    x_max: 3870
+    y_min: 420
+    y_max: 3790
+  transform:
+    swap_xy: false
+    mirror_x: false
+    mirror_y: false
+
+speaker:
+  - platform: dac_speaker
+    id: wk_speaker
+    pin: 26
+    buffer_duration: 50ms
+
+media_player:
+  - platform: speaker
+    id: radio_player
+    name: Radio
+    volume_initial: 50%
+    buffer_size: 16384    # the default of 1 MB needs PSRAM
+    files:
+      - id: wk_beep
+        file: sounds/alarm.mp3
+    announcement_pipeline:
+      speaker: wk_speaker
+      format: MP3
+      sample_rate: 44100
+      num_channels: 1
+    on_play:
+      - script.execute: wk_radio_show
+    on_announcement:
+      - script.execute: wk_radio_show
+    on_volume:
+      - script.execute: wk_radio_show
+    on_idle:
+      - lambda: |-
+          id(icy_id)->set_url("");
+          id(wk_bitrate) = 0;
+          lv_label_set_text(id(wk_lbl_radio_title), "");
+      - script.execute: wk_radio_show
+
+icy_info:
+  id: icy_id
+  update_interval: 30s
+  stream_title:
+    id: icy_title
+    internal: true
+    on_value:
+      - lambda: 'lv_label_set_text(id(wk_lbl_radio_title), x.c_str());'
+  bitrate:
+    id: icy_bitrate
+    internal: true
+    on_value:
+      - lambda: 'id(wk_bitrate) = std::isnan(x) ? 0 : (int) x;'
+      - script.execute: wk_radio_show
+
+#
+# Shared shape of the 3 alarm slots' on/off switch. ESPHome ignores
+# top-level keys starting with "." - this one exists solely to carry
+# the anchor. ${n} below is written out (1/2/3), not a substitution.
+#
+.wk_alarm_switch: &wk_alarm_switch
+  platform: template
+  icon: mdi:alarm
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_OFF
 
 switch:
-  - {platform: template, id: wk_standby_on, name: "Standby-Bilder", entity_category: config, optimistic: true, restore_mode: RESTORE_DEFAULT_ON}
-  - {platform: template, id: wk_weather_on, name: "Wetteranzeige", entity_category: config, optimistic: true, restore_mode: RESTORE_DEFAULT_ON}
+  - platform: template
+    id: wk_standby_on
+    name: "Standby-Bilder"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: wk_weather_on
+    name: "Wetteranzeige"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - script.execute: wk_weather_soon
+  - <<: *wk_alarm_switch
+    id: wk_on_1
+    name: "Wecker 1"
+  - <<: *wk_alarm_switch
+    id: wk_on_2
+    name: "Wecker 2"
+  - <<: *wk_alarm_switch
+    id: wk_on_3
+    name: "Wecker 3"
 
 number:
-  - {platform: template, id: wk_lat, name: "Standort Breitengrad", unit_of_measurement: "°", mode: box, entity_category: config,
-     min_value: -90, max_value: 90, step: 0.01, initial_value: "${latitude}", optimistic: true, restore_value: true}
-  - {platform: template, id: wk_lon, name: "Standort Längengrad", unit_of_measurement: "°", mode: box, entity_category: config,
-     min_value: -180, max_value: 180, step: 0.01, initial_value: "${longitude}", optimistic: true, restore_value: true}
-  - {platform: template, id: wk_standby_bright, name: "Standby Helligkeit", unit_of_measurement: "%", entity_category: config,
-     min_value: 5, max_value: 100, step: 5, initial_value: 40, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_standby_min, name: "Standby nach", unit_of_measurement: "min", entity_category: config,
-     min_value: 1, max_value: 30, step: 1, initial_value: 3, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_slide_sec, name: "Bildwechsel", unit_of_measurement: "s", entity_category: config,
-     min_value: 10, max_value: 300, step: 10, initial_value: 30, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_night_bright, name: "Nacht Helligkeit", unit_of_measurement: "%", entity_category: config,
-     min_value: 5, max_value: 100, step: 5, initial_value: 20, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_night_from, name: "Nacht ab", unit_of_measurement: "h", entity_category: config,
-     min_value: 0, max_value: 23, step: 1, initial_value: 22, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_night_to, name: "Nacht bis", unit_of_measurement: "h", entity_category: config,
-     min_value: 0, max_value: 23, step: 1, initial_value: 6, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_snooze_min, name: "Schlummerzeit", unit_of_measurement: min, entity_category: config,
-     min_value: 1, max_value: 30, step: 1, initial_value: 9, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_volume, name: "Wecklautstärke", unit_of_measurement: "%", entity_category: config,
-     min_value: 10, max_value: 100, step: 5, initial_value: 70, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_sunrise_min, name: "Sonnenaufgang", unit_of_measurement: min, entity_category: config,
-     min_value: 0, max_value: 30, step: 5, initial_value: 15, optimistic: true, restore_value: true}
+  - platform: template
+    id: wk_lat
+    name: "Standort Breitengrad"
+    unit_of_measurement: "°"
+    mode: box
+    entity_category: config
+    min_value: -90
+    max_value: 90
+    step: 0.01
+    initial_value: "${latitude}"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: wk_weather_soon
+  - platform: template
+    id: wk_lon
+    name: "Standort Längengrad"
+    unit_of_measurement: "°"
+    mode: box
+    entity_category: config
+    min_value: -180
+    max_value: 180
+    step: 0.01
+    initial_value: "${longitude}"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: wk_weather_soon
+  - platform: template
+    id: wk_standby_bright
+    name: "Standby Helligkeit"
+    unit_of_measurement: "%"
+    entity_category: config
+    min_value: 5
+    max_value: 100
+    step: 5
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_standby_min
+    name: "Standby nach"
+    unit_of_measurement: "min"
+    entity_category: config
+    min_value: 1
+    max_value: 30
+    step: 1
+    initial_value: 3
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_slide_sec
+    name: "Bildwechsel"
+    unit_of_measurement: "s"
+    entity_category: config
+    min_value: 10
+    max_value: 300
+    step: 10
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_night_bright
+    name: "Nacht Helligkeit"
+    unit_of_measurement: "%"
+    entity_category: config
+    min_value: 5
+    max_value: 100
+    step: 5
+    initial_value: 20
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_night_from
+    name: "Nacht ab"
+    unit_of_measurement: "h"
+    entity_category: config
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 22
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_night_to
+    name: "Nacht bis"
+    unit_of_measurement: "h"
+    entity_category: config
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 6
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_snooze_min
+    name: "Schlummerzeit"
+    unit_of_measurement: min
+    entity_category: config
+    min_value: 1
+    max_value: 30
+    step: 1
+    initial_value: 9
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_volume
+    name: "Wecklautstärke"
+    unit_of_measurement: "%"
+    entity_category: config
+    min_value: 10
+    max_value: 100
+    step: 5
+    initial_value: 70
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: wk_sunrise_min
+    name: "Sonnenaufgang"
+    unit_of_measurement: min
+    entity_category: config
+    min_value: 0
+    max_value: 30
+    step: 5
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+
+#
+# Shared shape of the 3 alarm slots' time. ${n} below is written out
+# (1/2/3), not a substitution.
+#
+.wk_alarm_time: &wk_alarm_time
+  platform: template
+  type: time
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  initial_value: "07:00:00"
+
+datetime:
+  - <<: *wk_alarm_time
+    id: wk_time_1
+    name: "Wecker 1 Zeit"
+  - <<: *wk_alarm_time
+    id: wk_time_2
+    name: "Wecker 2 Zeit"
+  - <<: *wk_alarm_time
+    id: wk_time_3
+    name: "Wecker 3 Zeit"
+
+#
+# Shared shape of the 3 alarm slots' weekday choice. ${n} below is
+# written out (1/2/3), not a substitution.
+#
+.wk_alarm_days: &wk_alarm_days
+  platform: template
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  # Order matters: the lambdas below use the option index.
+  options: ["Einmal", "Jeden Tag", "Mo-Fr", "Sa+So"]
+  initial_option: "Mo-Fr"
+
+select:
+  - <<: *wk_alarm_days
+    id: wk_days_1
+    name: "Wecker 1 Tage"
+  - <<: *wk_alarm_days
+    id: wk_days_2
+    name: "Wecker 2 Tage"
+  - <<: *wk_alarm_days
+    id: wk_days_3
+    name: "Wecker 3 Tage"
+
+#
+# Shared shape of the 3 alarm slots' name. ${n} below is written out
+# (1/2/3), not a substitution.
+#
+.wk_alarm_name: &wk_alarm_name
+  platform: template
+  mode: text
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  max_length: 20
+  initial_value: ""
+
+text:
+  - <<: *wk_alarm_name
+    id: wk_name_1
+    name: "Wecker 1 Name"
+  - <<: *wk_alarm_name
+    id: wk_name_2
+    name: "Wecker 2 Name"
+  - <<: *wk_alarm_name
+    id: wk_name_3
+    name: "Wecker 3 Name"
 
 button:
   - platform: template
@@ -132,14 +637,61 @@ binary_sensor:
     name: "Wecker klingelt"
     lambda: 'return id(wk_ringing);'
 
-time:
-  - id: !extend clk
-    on_time:
-      - seconds: 0
-        then:
-          - script.execute: wk_minute
-
 script:
+  # Reload shortly after the last change of the location
+  - id: wk_weather_soon
+    mode: restart
+    then:
+      - delay: 5s
+      - script.execute: wk_weather_fetch
+
+  # A failed request freezes the display for several seconds, so back off:
+  # retry after 1 and 5 minutes, then only with the regular 15 minute interval
+  - id: wk_weather_retry
+    mode: restart
+    then:
+      - lambda: 'id(wk_weather_fails)++;'
+      - if:
+          condition:
+            lambda: 'return id(wk_weather_fails) <= 2;'
+          then:
+            - delay: !lambda 'return id(wk_weather_fails) == 1 ? 60000 : 300000;'
+            - script.execute: wk_weather_fetch
+
+  - id: wk_weather_fetch
+    then:
+      - if:
+          condition:
+            # A request can block for seconds, so none while the alarm rings
+            and:
+              - wifi.connected:
+              - switch.is_on: wk_weather_on
+              - lambda: 'return !id(wk_ringing);'
+              # No RAM for a TLS request while the radio plays
+              - media_player.is_idle: radio_player
+          then:
+            - http_request.get:
+                url: !lambda |-
+                  return str_sprintf("https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f"
+                                     "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day"
+                                     "&daily=temperature_2m_max,temperature_2m_min&timezone=Europe%%2FBerlin&forecast_days=1",
+                                     id(wk_lat).state, id(wk_lon).state);
+                capture_response: true
+                max_response_buffer_size: 1536
+                on_error:
+                  - script.execute: wk_weather_retry
+                on_response:
+                  - if:
+                      condition:
+                        lambda: 'return response->status_code == 200;'
+                      then:
+                        - lambda: 'id(wk_weather_fails) = 0;'
+                        - script.execute:
+                            id: wk_weather_apply
+                            body: !lambda 'return body;'
+                      else:
+                        - script.execute: wk_weather_retry
+
   - id: wk_show
     mode: restart
     then:
@@ -233,7 +785,10 @@ script:
           then:
             # The old screen is redrawn during the fade, so make the picture cheap
             - lambda: 'lv_image_set_antialias(id(wk_img_bottom), false);'
-            - lvgl.page.show: {id: wk_page_night, animation: FADE_IN, time: 2000ms}
+            - lvgl.page.show:
+                id: wk_page_night
+                animation: FADE_IN
+                time: 2000ms
       - if:
           condition:
             lambda: 'return !id(wk_standby_ok) && id(wk_page_standby)->is_showing();'
@@ -243,7 +798,10 @@ script:
           condition:
             lambda: 'return !id(wk_night_view) && id(wk_page_night)->is_showing();'
           then:
-            - lvgl.page.show: {id: wk_page_clock, animation: FADE_IN, time: 1000ms}
+            - lvgl.page.show:
+                id: wk_page_clock
+                animation: FADE_IN
+                time: 1000ms
 
   # Any action ends the night view; it returns 15 s after the last one
   - id: wk_wake
@@ -255,27 +813,39 @@ script:
             - lambda: |-
                 id(wk_peek) = true;
                 lv_display_trigger_activity(nullptr);
-            - lvgl.page.show: {id: wk_page_clock, animation: FADE_IN, time: 1000ms}
+            - lvgl.page.show:
+                id: wk_page_clock
+                animation: FADE_IN
+                time: 1000ms
             - script.execute: wk_show
 
   - id: wk_leave_radio
     mode: restart
     then:
-      - lvgl.page.show: {id: wk_page_clock, animation: OUT_RIGHT, time: 300ms}
+      - lvgl.page.show:
+          id: wk_page_clock
+          animation: OUT_RIGHT
+          time: 300ms
       - delay: 350ms
       - script.execute: wk_show
 
   - id: wk_leave_edit
     mode: restart
     then:
-      - lvgl.page.show: {id: wk_page_clock, animation: OUT_LEFT, time: 300ms}
+      - lvgl.page.show:
+          id: wk_page_clock
+          animation: OUT_LEFT
+          time: 300ms
       - delay: 350ms
       - script.execute: wk_show
 
   - id: wk_leave_settings
     mode: restart
     then:
-      - lvgl.page.show: {id: wk_page_clock, animation: OUT_RIGHT, time: 300ms}
+      - lvgl.page.show:
+          id: wk_page_clock
+          animation: OUT_RIGHT
+          time: 300ms
       - delay: 350ms
       - script.execute: wk_show
 
@@ -330,7 +900,10 @@ script:
           condition:
             lambda: 'return id(wk_page_night)->is_showing();'
           then:
-            - lvgl.page.show: {id: wk_page_ring, animation: FADE_IN, time: 1000ms}
+            - lvgl.page.show:
+                id: wk_page_ring
+                animation: FADE_IN
+                time: 1000ms
           else:
             - lvgl.page.show: wk_page_ring
       - script.execute: wk_show
@@ -346,7 +919,7 @@ script:
           id: alarm_led
           brightness: 100%
           transition_length: 60s
-      # Tone from webradio.yaml. Gives up after 30 minutes.
+      # Tone from the media player section below. Gives up after 30 minutes.
       - script.execute: wk_tone_start
       - delay: 30min
       - script.execute: wk_stop
@@ -593,8 +1166,170 @@ script:
             return true;
           });
 
-# Checked repeatedly, so the pictures also appear when the night ends
+  - id: wk_radio_show
+    mode: restart
+    then:
+      # Let the player settle into its new state first
+      - delay: 100ms
+      - lambda: |-
+          const int count = id(wk_stations).size();
+          id(wk_station) = ((id(wk_station) % count) + count) % count;
+          const std::string &entry = id(wk_stations)[id(wk_station)];
+          const bool playing = !id(wk_ringing) && id(radio_player)->state != media_player::MEDIA_PLAYER_STATE_IDLE;
+
+          lv_label_set_text(id(wk_lbl_station), entry.substr(0, entry.find('|')).c_str());
+          std::string status = playing ? "Spielt" : "Gestoppt";
+          if (playing && id(wk_bitrate) > 0) status += str_sprintf("  ·  %d kbit/s", id(wk_bitrate));
+          status += str_sprintf("  ·  Sender %d von %d", id(wk_station) + 1, count);
+          lv_label_set_text(id(wk_lbl_radio_status), status.c_str());
+          lv_label_set_text(id(wk_ic_play), playing ? "\U000F04DB" : "\U000F040A");
+          lv_label_set_text(id(wk_lbl_volume), str_sprintf("%.0f%%", id(radio_player)->volume * 100.0f).c_str());
+          lv_label_set_text(id(wk_lbl_sleep), id(wk_sleep_left) > 0
+              ? str_sprintf("Aus in %d min", id(wk_sleep_left)).c_str() : "Schlaftimer");
+          lv_obj_set_style_text_color(id(wk_ic_radio), lv_color_hex(playing ? 0xFFB340 : 0x8C95A8), 0);
+
+  # Starts the selected station
+  - id: wk_radio_start
+    then:
+      - lambda: |-
+          const int count = id(wk_stations).size();
+          id(wk_station) = ((id(wk_station) % count) + count) % count;
+          const std::string &entry = id(wk_stations)[id(wk_station)];
+          const std::string url = entry.substr(entry.find('|') + 1);
+          id(wk_bitrate) = 0;
+          lv_label_set_text(id(wk_lbl_radio_title), "");
+          id(radio_player)->make_call().set_media_url(url).perform();
+          id(icy_id)->set_url(url);
+          id(icy_id)->request_now();
+      - script.execute: wk_radio_show
+
+  - id: wk_radio_stop
+    then:
+      - script.stop: wk_sleep_run
+      - lambda: 'id(wk_sleep_left) = 0;'
+      - media_player.stop:
+          id: radio_player
+          announcement: true
+      - script.execute: wk_radio_show
+
+  - id: wk_radio_toggle
+    then:
+      - if:
+          condition:
+            media_player.is_idle: radio_player
+          then:
+            - script.execute: wk_radio_start
+          else:
+            - script.execute: wk_radio_stop
+
+  - id: wk_radio_step
+    parameters:
+      delta: int
+    then:
+      - lambda: 'id(wk_station) += delta;'
+      - if:
+          condition:
+            media_player.is_idle: radio_player
+          then:
+            - script.execute: wk_radio_show
+          else:
+            - script.execute: wk_radio_start
+
+  - id: wk_radio_volume
+    parameters:
+      delta: float
+    then:
+      - lambda: |-
+          const float volume = clamp(id(radio_player)->volume + delta, 0.0f, 1.0f);
+          id(radio_player)->make_call().set_volume(volume).perform();
+
+  # Sleep timer: off, 15, 30, 45, 60, 90 minutes; starts the radio if needed
+  - id: wk_radio_sleep
+    then:
+      - lambda: |-
+          static const int STEPS[] = {15, 30, 45, 60, 90};
+          int next = 0;
+          for (int step : STEPS) {
+            if (step > id(wk_sleep_left)) { next = step; break; }
+          }
+          id(wk_sleep_left) = next;
+      - script.stop: wk_sleep_run
+      - if:
+          condition:
+            lambda: 'return id(wk_sleep_left) > 0;'
+          then:
+            - script.execute: wk_sleep_run
+            - if:
+                condition:
+                  media_player.is_idle: radio_player
+                then:
+                  - script.execute: wk_radio_start
+      - script.execute: wk_radio_show
+
+  - id: wk_sleep_run
+    mode: restart
+    then:
+      - while:
+          condition:
+            lambda: 'return id(wk_sleep_left) > 0;'
+          then:
+            - delay: 60s
+            - lambda: 'id(wk_sleep_left)--;'
+            - script.execute: wk_radio_show
+      - media_player.stop:
+          id: radio_player
+          announcement: true
+
+  # Alarm tone: replaces the radio, repeats and gets louder within one minute
+  - id: wk_tone_start
+    mode: restart
+    then:
+      - script.stop: wk_sleep_run
+      - lambda: |-
+          id(wk_sleep_left) = 0;
+          id(wk_prev_volume) = id(radio_player)->volume;
+          id(radio_player)->make_call().set_volume(0.1f).perform();
+      - media_player.stop:
+          id: radio_player
+          announcement: true
+      - delay: 500ms
+      - script.execute: wk_tone_ramp
+      - while:
+          condition:
+            lambda: 'return id(wk_ringing);'
+          then:
+            - media_player.speaker.play_on_device_media_file:
+                id: radio_player
+                media_file: wk_beep
+                announcement: true
+            - delay: 2500ms
+
+  - id: wk_tone_ramp
+    mode: restart
+    then:
+      - repeat:
+          count: 20
+          then:
+            - delay: 3s
+            - lambda: |-
+                const float target = std::max(0.1f, id(wk_volume).state / 100.0f);
+                const float volume = 0.1f + (target - 0.1f) * (iteration + 1) / 20.0f;
+                id(radio_player)->make_call().set_volume(volume).perform();
+
+  - id: wk_tone_stop
+    then:
+      - script.stop: wk_tone_start
+      - script.stop: wk_tone_ramp
+      - media_player.stop:
+          id: radio_player
+          announcement: true
+      - lambda: 'id(radio_player)->make_call().set_volume(id(wk_prev_volume)).perform();'
+
 interval:
+  - interval: 15min
+    then:
+      - script.execute: wk_weather_fetch
+  # Checked repeatedly, so the pictures also appear when the night ends
   - interval: 1s
     then:
       # Also catches changes made in Home Assistant. Not done in the switches
@@ -652,23 +1387,104 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_ic_alarm, x: 10, y: 8, text: "\U000F0020", text_font: wk_f_icon, text_color: 0x8C95A8}
-        - label: {id: wk_lbl_next, x: 32, y: 8, text: "Aus", text_font: wk_f13, text_color: 0x8C95A8}
-        - label: {id: wk_ic_radio, x: 260, y: 8, text: "\U000F0439", text_font: wk_f_icon, text_color: 0x8C95A8}
-        - label: {id: wk_ic_wifi, x: 227, y: 8, text: "\U000F05A9", text_font: wk_f_icon, text_color: 0x3A3F4B}
-        - label: {x: 293, y: 8, text: "\U000F0493", text_font: wk_f_icon, text_color: 0x8C95A8}
-        - label: {id: wk_lbl_clock, x: 0, y: 26, width: 234, text_align: CENTER, text: "--:--",
-                  text_font: wk_f_clock, text_color: 0xF5F6FA}
-        - label: {id: wk_lbl_date, x: 0, y: 164, width: 234, text_align: CENTER, text: "", text_font: wk_f18, text_color: 0xD5D9E2}
-        - obj: {id: wk_divider, x: 235, y: 36, width: 1, height: 168, bg_color: 0x3A3F4B, border_width: 0, radius: 0}
-        - label: {id: wk_ic_weather, x: 236, y: 40, width: 84, text_align: CENTER, text: "",
-                  text_font: wk_f_weather, text_color: 0xFFB340}
-        - label: {id: wk_lbl_temp, x: 236, y: 70, width: 84, text_align: CENTER, text: "--°",
-                  text_font: wk_f_temp, text_color: 0xF5F6FA}
-        - label: {id: wk_lbl_sky, x: 236, y: 128, width: 84, text_align: CENTER, text: "",
-                  text_font: wk_f13, text_color: 0xD5D9E2}
-        - label: {id: wk_lbl_details, x: 236, y: 152, width: 84, text_align: CENTER, text: "",
-                  text_line_space: 3, text_font: wk_f13, text_color: 0x8C95A8}
+        - label:
+            id: wk_ic_alarm
+            x: 10
+            y: 8
+            text: "\U000F0020"
+            text_font: wk_f_icon
+            text_color: 0x8C95A8
+        - label:
+            id: wk_lbl_next
+            x: 32
+            y: 8
+            text: "Aus"
+            text_font: wk_f13
+            text_color: 0x8C95A8
+        - label:
+            id: wk_ic_radio
+            x: 260
+            y: 8
+            text: "\U000F0439"
+            text_font: wk_f_icon
+            text_color: 0x8C95A8
+        - label:
+            id: wk_ic_wifi
+            x: 227
+            y: 8
+            text: "\U000F05A9"
+            text_font: wk_f_icon
+            text_color: 0x3A3F4B
+        - label:
+            x: 293
+            y: 8
+            text: "\U000F0493"
+            text_font: wk_f_icon
+            text_color: 0x8C95A8
+        - label:
+            id: wk_lbl_clock
+            x: 0
+            y: 26
+            width: 234
+            text_align: CENTER
+            text: "--:--"
+            text_font: wk_f_clock
+            text_color: 0xF5F6FA
+        - label:
+            id: wk_lbl_date
+            x: 0
+            y: 164
+            width: 234
+            text_align: CENTER
+            text: ""
+            text_font: wk_f18
+            text_color: 0xD5D9E2
+        - obj:
+            id: wk_divider
+            x: 235
+            y: 36
+            width: 1
+            height: 168
+            bg_color: 0x3A3F4B
+            border_width: 0
+            radius: 0
+        - label:
+            id: wk_ic_weather
+            x: 236
+            y: 40
+            width: 84
+            text_align: CENTER
+            text: ""
+            text_font: wk_f_weather
+            text_color: 0xFFB340
+        - label:
+            id: wk_lbl_temp
+            x: 236
+            y: 70
+            width: 84
+            text_align: CENTER
+            text: "--°"
+            text_font: wk_f_temp
+            text_color: 0xF5F6FA
+        - label:
+            id: wk_lbl_sky
+            x: 236
+            y: 128
+            width: 84
+            text_align: CENTER
+            text: ""
+            text_font: wk_f13
+            text_color: 0xD5D9E2
+        - label:
+            id: wk_lbl_details
+            x: 236
+            y: 152
+            width: 84
+            text_align: CENTER
+            text: ""
+            text_line_space: 3
+            text_font: wk_f13
+            text_color: 0x8C95A8
         # Holding anywhere ends a snooze
         - button:
             x: 0
@@ -689,7 +1505,10 @@ lvgl:
             shadow_width: 0
             on_short_click:
               - script.execute: wk_editor_show
-              - lvgl.page.show: {id: wk_page_edit, animation: OVER_RIGHT, time: 300ms}
+              - lvgl.page.show:
+                  id: wk_page_edit
+                  animation: OVER_RIGHT
+                  time: 300ms
             on_long_press:
               - script.execute: wk_stop
         # Radio icon
@@ -702,7 +1521,10 @@ lvgl:
             shadow_width: 0
             on_short_click:
               - script.execute: wk_radio_show
-              - lvgl.page.show: {id: wk_page_radio, animation: OVER_LEFT, time: 300ms}
+              - lvgl.page.show:
+                  id: wk_page_radio
+                  animation: OVER_LEFT
+                  time: 300ms
         # Gear icon, top right: all other settings
         - button:
             x: 286
@@ -714,15 +1536,23 @@ lvgl:
             on_short_click:
               - lambda: 'id(wk_set_page) = 0;'
               - script.execute: wk_settings_show
-              - lvgl.page.show: {id: wk_page_settings, animation: OVER_LEFT, time: 300ms}
+              - lvgl.page.show:
+                  id: wk_page_settings
+                  animation: OVER_LEFT
+                  time: 300ms
 
     - id: wk_page_night
       bg_color: 0x000000
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_lbl_night_clock, align: CENTER, y: -14, text: "--:--",
-                  text_font: wk_f_night, text_color: 0xFF2800}
+        - label:
+            id: wk_lbl_night_clock
+            align: CENTER
+            y: -14
+            text: "--:--"
+            text_font: wk_f_night
+            text_color: 0xFF2800
         - obj:
             id: wk_night_alarm
             align: BOTTOM_MID
@@ -732,10 +1562,22 @@ lvgl:
             bg_opa: 0%
             border_width: 0
             pad_all: 0
-            layout: {type: flex, flex_flow: row, pad_column: 6, flex_align_cross: center}
+            layout:
+              type: flex
+              flex_flow: row
+              pad_column: 6
+              flex_align_cross: center
             widgets:
-              - label: {id: wk_ic_night, text: "\U000F0020", text_font: wk_f_icon, text_color: 0xFF2800}
-              - label: {id: wk_lbl_night_next, text: "", text_font: wk_f18, text_color: 0xFF2800}
+              - label:
+                  id: wk_ic_night
+                  text: "\U000F0020"
+                  text_font: wk_f_icon
+                  text_color: 0xFF2800
+              - label:
+                  id: wk_lbl_night_next
+                  text: ""
+                  text_font: wk_f18
+                  text_color: 0xFF2800
         # Tap = show the day view (with its icons) for a moment, hold = end snooze
         - button:
             x: 0
@@ -757,9 +1599,20 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - image: {src: wk_art_dummy, hidden: true}
-        - image: {id: wk_img_bottom, src: wk_art_1, align: CENTER, scale: 2.05}
-        - image: {id: wk_img_top, src: wk_art_1, align: CENTER, scale: 2.05, image_opa: 0%}
+        - image:
+            src: wk_art_dummy
+            hidden: true
+        - image:
+            id: wk_img_bottom
+            src: wk_art_1
+            align: CENTER
+            scale: 2.05
+        - image:
+            id: wk_img_top
+            src: wk_art_1
+            align: CENTER
+            scale: 2.05
+            image_opa: 0%
         - obj:
             x: 236
             y: 202
@@ -772,8 +1625,12 @@ lvgl:
             pad_all: 0
             scrollbar_mode: "OFF"
             widgets:
-              - label: {id: wk_lbl_standby_clock, align: CENTER, text: "--:--",
-                        text_font: wk_f18, text_color: 0xFFFFFF}
+              - label:
+                  id: wk_lbl_standby_clock
+                  align: CENTER
+                  text: "--:--"
+                  text_font: wk_f18
+                  text_color: 0xFFFFFF
         # Any tap goes back to the clock
         - button:
             x: 0
@@ -791,7 +1648,13 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_set_title, x: 66, y: 10, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
+        - label:
+            id: wk_set_title
+            x: 66
+            y: 10
+            text: ""
+            text_font: wk_f18
+            text_color: 0xF5F6FA
         - button:
             x: 242
             y: 3
@@ -800,7 +1663,11 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "Seite", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "Seite"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
               - lambda: 'id(wk_set_page) = (id(wk_set_page) + 1) % 3;'
               - script.execute: wk_settings_show
@@ -813,7 +1680,11 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F0141", text_font: wk_f_icon, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "\U000F0141"
+                  text_font: wk_f_icon
+                  text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_leave_settings
         - obj:
@@ -828,8 +1699,12 @@ lvgl:
               pad_all: 0
               scrollbar_mode: "OFF"
             widgets:
-              - label: {id: wk_set_name_0, <<: &wk_set_name_base {x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}}
-              - label: {id: wk_set_value_0, <<: &wk_set_value_base {x: 188, y: 8, width: 70, text_align: CENTER, text: "", text_font: wk_f13, text_color: 0xF5F6FA}}
+              - label:
+                  id: wk_set_name_0
+                  <<: &wk_set_name_base {x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}
+              - label:
+                  id: wk_set_value_0
+                  <<: &wk_set_value_base {x: 188, y: 8, width: 70, text_align: CENTER, text: "", text_font: wk_f13, text_color: 0xF5F6FA}
               - button:
                   id: wk_set_minus_0
                   <<: &wk_set_minus_base
@@ -840,9 +1715,16 @@ lvgl:
                     bg_color: 0x252A36
                     shadow_width: 0
                     widgets:
-                      - label: {align: CENTER, text: "-", text_font: wk_f18, text_color: 0xF5F6FA}
+                      - label:
+                          align: CENTER
+                          text: "-"
+                          text_font: wk_f18
+                          text_color: 0xF5F6FA
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 0, up: false}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 0
+                        up: false
               - button:
                   id: wk_set_plus_0
                   <<: &wk_set_plus_base
@@ -853,9 +1735,16 @@ lvgl:
                     bg_color: 0x252A36
                     shadow_width: 0
                     widgets:
-                      - label: {align: CENTER, text: "+", text_font: wk_f18, text_color: 0xF5F6FA}
+                      - label:
+                          align: CENTER
+                          text: "+"
+                          text_font: wk_f18
+                          text_color: 0xF5F6FA
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 0, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 0
+                        up: true
               - button:
                   id: wk_set_toggle_0
                   hidden: true
@@ -867,109 +1756,174 @@ lvgl:
                     bg_color: 0x252A36
                     shadow_width: 0
                   widgets:
-                    - label: {id: wk_set_state_0, <<: &wk_set_state_base {align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}}
+                    - label:
+                        id: wk_set_state_0
+                        <<: &wk_set_state_base {align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 0, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 0
+                        up: true
         - obj:
             id: wk_set_row_1
             y: 79
             <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_1, <<: *wk_set_name_base}
-              - label: {id: wk_set_value_1, <<: *wk_set_value_base}
+              - label:
+                  id: wk_set_name_1
+                  <<: *wk_set_name_base
+              - label:
+                  id: wk_set_value_1
+                  <<: *wk_set_value_base
               - button:
                   id: wk_set_minus_1
                   <<: *wk_set_minus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 1, up: false}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 1
+                        up: false
               - button:
                   id: wk_set_plus_1
                   <<: *wk_set_plus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 1, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 1
+                        up: true
               - button:
                   id: wk_set_toggle_1
                   hidden: true
                   <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_1, <<: *wk_set_state_base}
+                    - label:
+                        id: wk_set_state_1
+                        <<: *wk_set_state_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 1, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 1
+                        up: true
         - obj:
             id: wk_set_row_2
             y: 118
             <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_2, <<: *wk_set_name_base}
-              - label: {id: wk_set_value_2, <<: *wk_set_value_base}
+              - label:
+                  id: wk_set_name_2
+                  <<: *wk_set_name_base
+              - label:
+                  id: wk_set_value_2
+                  <<: *wk_set_value_base
               - button:
                   id: wk_set_minus_2
                   <<: *wk_set_minus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 2, up: false}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 2
+                        up: false
               - button:
                   id: wk_set_plus_2
                   <<: *wk_set_plus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 2, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 2
+                        up: true
               - button:
                   id: wk_set_toggle_2
                   hidden: true
                   <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_2, <<: *wk_set_state_base}
+                    - label:
+                        id: wk_set_state_2
+                        <<: *wk_set_state_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 2, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 2
+                        up: true
         - obj:
             id: wk_set_row_3
             y: 157
             <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_3, <<: *wk_set_name_base}
-              - label: {id: wk_set_value_3, <<: *wk_set_value_base}
+              - label:
+                  id: wk_set_name_3
+                  <<: *wk_set_name_base
+              - label:
+                  id: wk_set_value_3
+                  <<: *wk_set_value_base
               - button:
                   id: wk_set_minus_3
                   <<: *wk_set_minus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 3, up: false}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 3
+                        up: false
               - button:
                   id: wk_set_plus_3
                   <<: *wk_set_plus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 3, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 3
+                        up: true
               - button:
                   id: wk_set_toggle_3
                   hidden: true
                   <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_3, <<: *wk_set_state_base}
+                    - label:
+                        id: wk_set_state_3
+                        <<: *wk_set_state_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 3, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 3
+                        up: true
         - obj:
             id: wk_set_row_4
             y: 196
             <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_4, <<: *wk_set_name_base}
-              - label: {id: wk_set_value_4, <<: *wk_set_value_base}
+              - label:
+                  id: wk_set_name_4
+                  <<: *wk_set_name_base
+              - label:
+                  id: wk_set_value_4
+                  <<: *wk_set_value_base
               - button:
                   id: wk_set_minus_4
                   <<: *wk_set_minus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 4, up: false}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 4
+                        up: false
               - button:
                   id: wk_set_plus_4
                   <<: *wk_set_plus_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 4, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 4
+                        up: true
               - button:
                   id: wk_set_toggle_4
                   hidden: true
                   <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_4, <<: *wk_set_state_base}
+                    - label:
+                        id: wk_set_state_4
+                        <<: *wk_set_state_base
                   on_click:
-                    - script.execute: {id: wk_settings_change, row: 4, up: true}
+                    - script.execute:
+                        id: wk_settings_change
+                        row: 4
+                        up: true
 
         - button:
             id: wk_btn_location
@@ -982,7 +1936,11 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "Standort für das Wetter", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "Standort für das Wetter"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_location_show
               - lvgl.page.show: wk_page_location
@@ -992,10 +1950,32 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {x: 66, y: 10, text: "Standort", text_font: wk_f18, text_color: 0xF5F6FA}
-        - label: {id: wk_lbl_lat, x: 10, y: 54, text: "", text_font: wk_f18, text_color: 0xD5D9E2}
-        - label: {id: wk_lbl_lon, x: 10, y: 134, text: "", text_font: wk_f18, text_color: 0xD5D9E2}
-        - label: {x: 10, y: 214, text: "Das Wetter wird danach neu geladen.", text_font: wk_f13, text_color: 0x8C95A8}
+        - label:
+            x: 66
+            y: 10
+            text: "Standort"
+            text_font: wk_f18
+            text_color: 0xF5F6FA
+        - label:
+            id: wk_lbl_lat
+            x: 10
+            y: 54
+            text: ""
+            text_font: wk_f18
+            text_color: 0xD5D9E2
+        - label:
+            id: wk_lbl_lon
+            x: 10
+            y: 134
+            text: ""
+            text_font: wk_f18
+            text_color: 0xD5D9E2
+        - label:
+            x: 10
+            y: 214
+            text: "Das Wetter wird danach neu geladen."
+            text_font: wk_f13
+            text_color: 0x8C95A8
         - button:
             x: 8
             y: 3
@@ -1005,7 +1985,11 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F0141", text_font: wk_f_icon, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "\U000F0141"
+                  text_font: wk_f_icon
+                  text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_settings_show
               - lvgl.page.show: wk_page_settings
@@ -1018,9 +2002,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "-1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "-1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: false, delta: -1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: -1
         - button:
             x: 58
             y: 80
@@ -1030,9 +2021,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "-0,1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "-0,1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: false, delta: -0.1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: -0.1
         - button:
             x: 110
             y: 80
@@ -1042,9 +2040,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "-0,01", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "-0,01"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: false, delta: -0.01}
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: -0.01
         - button:
             x: 162
             y: 80
@@ -1054,9 +2059,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "+0,01", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "+0,01"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: false, delta: 0.01}
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: 0.01
         - button:
             x: 214
             y: 80
@@ -1066,9 +2078,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "+0,1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "+0,1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: false, delta: 0.1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: 0.1
         - button:
             x: 266
             y: 80
@@ -1078,9 +2097,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "+1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "+1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: false, delta: 1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: 1
         - button:
             x: 6
             y: 160
@@ -1090,9 +2116,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "-1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "-1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: true, delta: -1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: -1
         - button:
             x: 58
             y: 160
@@ -1102,9 +2135,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "-0,1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "-0,1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: true, delta: -0.1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: -0.1
         - button:
             x: 110
             y: 160
@@ -1114,9 +2154,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "-0,01", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "-0,01"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: true, delta: -0.01}
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: -0.01
         - button:
             x: 162
             y: 160
@@ -1126,9 +2173,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "+0,01", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "+0,01"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: true, delta: 0.01}
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: 0.01
         - button:
             x: 214
             y: 160
@@ -1138,9 +2192,16 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "+0,1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "+0,1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: true, delta: 0.1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: 0.1
         - button:
             x: 266
             y: 160
@@ -1150,16 +2211,29 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "+1", text_font: wk_f13, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "+1"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_location_change, lon: true, delta: 1}
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: 1
 
     - id: wk_page_edit
       bg_color: 0x111319
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_lbl_slot, x: 10, y: 10, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
+        - label:
+            id: wk_lbl_slot
+            x: 10
+            y: 10
+            text: ""
+            text_font: wk_f18
+            text_color: 0xF5F6FA
         - button:
             x: 186
             y: 3
@@ -1191,7 +2265,12 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_leave_edit
-        - label: {x: 10, y: 49, text: "Aktiv", text_font: wk_f13, text_color: 0xD5D9E2}
+        - label:
+            x: 10
+            y: 49
+            text: "Aktiv"
+            text_font: wk_f13
+            text_color: 0xD5D9E2
         - button:
             id: wk_btn_on
             x: 140
@@ -1212,9 +2291,21 @@ lvgl:
                   esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
                   o[id(wk_sel)]->toggle();
               - script.execute: wk_edited
-        - label: {x: 10, y: 88, text: "Stunde", text_font: wk_f13, text_color: 0xD5D9E2}
-        - label: {id: wk_lbl_hour, x: 188, y: 88, width: 70, text_align: CENTER, text: "",
-                  text_font: wk_f13, text_color: 0xF5F6FA}
+        - label:
+            x: 10
+            y: 88
+            text: "Stunde"
+            text_font: wk_f13
+            text_color: 0xD5D9E2
+        - label:
+            id: wk_lbl_hour
+            x: 188
+            y: 88
+            width: 70
+            text_align: CENTER
+            text: ""
+            text_font: wk_f13
+            text_color: 0xF5F6FA
         - button:
             x: 140
             y: 80
@@ -1257,9 +2348,21 @@ lvgl:
                   const int m = (e->minute + (0) + 60) % 60;
                   e->make_call().set_time(h, m, 0).perform();
               - script.execute: wk_edited
-        - label: {x: 10, y: 127, text: "Minute", text_font: wk_f13, text_color: 0xD5D9E2}
-        - label: {id: wk_lbl_minute, x: 188, y: 127, width: 70, text_align: CENTER, text: "",
-                  text_font: wk_f13, text_color: 0xF5F6FA}
+        - label:
+            x: 10
+            y: 127
+            text: "Minute"
+            text_font: wk_f13
+            text_color: 0xD5D9E2
+        - label:
+            id: wk_lbl_minute
+            x: 188
+            y: 127
+            width: 70
+            text_align: CENTER
+            text: ""
+            text_font: wk_f13
+            text_color: 0xF5F6FA
         - button:
             x: 140
             y: 119
@@ -1302,7 +2405,12 @@ lvgl:
                   const int m = (e->minute + (5) + 60) % 60;
                   e->make_call().set_time(h, m, 0).perform();
               - script.execute: wk_edited
-        - label: {x: 10, y: 166, text: "Tage", text_font: wk_f13, text_color: 0xD5D9E2}
+        - label:
+            x: 10
+            y: 166
+            text: "Tage"
+            text_font: wk_f13
+            text_color: 0xD5D9E2
         - button:
             x: 140
             y: 158
@@ -1328,14 +2436,40 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_lbl_ring_name, x: 11, y: 8, width: 190, long_mode: DOT, height: 17,
-                  text: "WECKER", text_letter_space: 1, text_font: wk_f13, text_color: 0xFFB340}
-        - label: {id: wk_lbl_ring_time, x: 10, y: 20, text: "--:--",
-                  text_font: wk_f_ring, text_color: 0xF5F6FA}
-        - label: {id: wk_lbl_ring_date, align: TOP_RIGHT, x: -10, y: 28, text: "",
-                  text_font: wk_f13, text_color: 0xD5D9E2}
-        - label: {id: wk_lbl_ring_weather, align: TOP_RIGHT, x: -10, y: 48, text: "",
-                  text_font: wk_f13, text_color: 0x8C95A8}
+        - label:
+            id: wk_lbl_ring_name
+            x: 11
+            y: 8
+            width: 190
+            long_mode: DOT
+            height: 17
+            text: "WECKER"
+            text_letter_space: 1
+            text_font: wk_f13
+            text_color: 0xFFB340
+        - label:
+            id: wk_lbl_ring_time
+            x: 10
+            y: 20
+            text: "--:--"
+            text_font: wk_f_ring
+            text_color: 0xF5F6FA
+        - label:
+            id: wk_lbl_ring_date
+            align: TOP_RIGHT
+            x: -10
+            y: 28
+            text: ""
+            text_font: wk_f13
+            text_color: 0xD5D9E2
+        - label:
+            id: wk_lbl_ring_weather
+            align: TOP_RIGHT
+            x: -10
+            y: 48
+            text: ""
+            text_font: wk_f13
+            text_color: 0x8C95A8
         - button:
             x: 9
             y: 88
@@ -1346,10 +2480,25 @@ lvgl:
             bg_color: 0xFFB340
             shadow_width: 0
             widgets:
-              - label: {align: TOP_MID, y: 20, text: "\U000F068E", text_font: wk_f_action, text_color: 0x111319}
-              - label: {align: TOP_MID, y: 68, text: "Schlummern", text_font: wk_f_big, text_color: 0x111319}
-              - label: {id: wk_lbl_ring_snooze, align: TOP_MID, y: 108, text: "",
-                        text_font: wk_f13, text_color: 0x111319}
+              - label:
+                  align: TOP_MID
+                  y: 20
+                  text: "\U000F068E"
+                  text_font: wk_f_action
+                  text_color: 0x111319
+              - label:
+                  align: TOP_MID
+                  y: 68
+                  text: "Schlummern"
+                  text_font: wk_f_big
+                  text_color: 0x111319
+              - label:
+                  id: wk_lbl_ring_snooze
+                  align: TOP_MID
+                  y: 108
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0x111319
             on_click:
               - script.execute: wk_snooze
         - button:
@@ -1364,9 +2513,24 @@ lvgl:
             border_color: 0x4A5568
             shadow_width: 0
             widgets:
-              - label: {align: TOP_MID, y: 19, text: "\U000F0156", text_font: wk_f_action, text_color: 0xF5F6FA}
-              - label: {align: TOP_MID, y: 67, text: "Stopp", text_font: wk_f_big, text_color: 0xF5F6FA}
-              - label: {align: TOP_MID, y: 108, text: "halten", text_font: wk_f13, text_color: 0xD5D9E2}
+              - label:
+                  align: TOP_MID
+                  y: 19
+                  text: "\U000F0156"
+                  text_font: wk_f_action
+                  text_color: 0xF5F6FA
+              - label:
+                  align: TOP_MID
+                  y: 67
+                  text: "Stopp"
+                  text_font: wk_f_big
+                  text_color: 0xF5F6FA
+              - label:
+                  align: TOP_MID
+                  y: 108
+                  text: "halten"
+                  text_font: wk_f13
+                  text_color: 0xD5D9E2
             # Hold only, so a sleepy tap cannot switch the alarm off
             on_long_press:
               - script.execute: wk_stop
@@ -1376,9 +2540,26 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_lbl_radio_time, x: 66, y: 10, text: "--:--", text_font: wk_f18, text_color: 0xF5F6FA}
-        - label: {x: 244, y: 8, text: "\U000F0020", text_font: wk_f_icon, text_color: 0xFFB340}
-        - label: {id: wk_lbl_radio_next, x: 266, y: 9, text: "Aus", text_font: wk_f13, text_color: 0x8C95A8}
+        - label:
+            id: wk_lbl_radio_time
+            x: 66
+            y: 10
+            text: "--:--"
+            text_font: wk_f18
+            text_color: 0xF5F6FA
+        - label:
+            x: 244
+            y: 8
+            text: "\U000F0020"
+            text_font: wk_f_icon
+            text_color: 0xFFB340
+        - label:
+            id: wk_lbl_radio_next
+            x: 266
+            y: 9
+            text: "Aus"
+            text_font: wk_f13
+            text_color: 0x8C95A8
         - button:
             x: 8
             y: 3
@@ -1388,15 +2569,46 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F0141", text_font: wk_f_icon, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "\U000F0141"
+                  text_font: wk_f_icon
+                  text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_leave_radio
-        - label: {x: 10, y: 50, text: "\U000F0439", text_font: wk_f_ctrl, text_color: 0xFFB340}
-        - label: {id: wk_lbl_station, x: 44, y: 44, width: 266, height: 38, long_mode: DOT, text: "",
-                  text_font: wk_f_big, text_color: 0xF5F6FA}
-        - label: {id: wk_lbl_radio_title, x: 10, y: 86, width: 300, height: 23, long_mode: DOT, text: "",
-                  text_font: wk_f18, text_color: 0x8C95A8}
-        - label: {id: wk_lbl_radio_status, x: 10, y: 114, text: "", text_font: wk_f13, text_color: 0x8C95A8}
+        - label:
+            x: 10
+            y: 50
+            text: "\U000F0439"
+            text_font: wk_f_ctrl
+            text_color: 0xFFB340
+        - label:
+            id: wk_lbl_station
+            x: 44
+            y: 44
+            width: 266
+            height: 38
+            long_mode: DOT
+            text: ""
+            text_font: wk_f_big
+            text_color: 0xF5F6FA
+        - label:
+            id: wk_lbl_radio_title
+            x: 10
+            y: 86
+            width: 300
+            height: 23
+            long_mode: DOT
+            text: ""
+            text_font: wk_f18
+            text_color: 0x8C95A8
+        - label:
+            id: wk_lbl_radio_status
+            x: 10
+            y: 114
+            text: ""
+            text_font: wk_f13
+            text_color: 0x8C95A8
         - button:
             x: 10
             y: 140
@@ -1406,9 +2618,15 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F04AE", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "\U000F04AE"
+                  text_font: wk_f_ctrl
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_radio_step, delta: -1}
+              - script.execute:
+                  id: wk_radio_step
+                  delta: -1
         - button:
             x: 62
             y: 140
@@ -1418,7 +2636,12 @@ lvgl:
             bg_color: 0xFFB340
             shadow_width: 0
             widgets:
-              - label: {id: wk_ic_play, align: CENTER, text: "\U000F040A", text_font: wk_f_ctrl, text_color: 0x111319}
+              - label:
+                  id: wk_ic_play
+                  align: CENTER
+                  text: "\U000F040A"
+                  text_font: wk_f_ctrl
+                  text_color: 0x111319
             on_click:
               - script.execute: wk_radio_toggle
         - button:
@@ -1430,9 +2653,15 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F04AD", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "\U000F04AD"
+                  text_font: wk_f_ctrl
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_radio_step, delta: 1}
+              - script.execute:
+                  id: wk_radio_step
+                  delta: 1
         - button:
             x: 186
             y: 140
@@ -1442,9 +2671,15 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F057F", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "\U000F057F"
+                  text_font: wk_f_ctrl
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_radio_volume, delta: -0.05}
+              - script.execute:
+                  id: wk_radio_volume
+                  delta: -0.05
         - button:
             x: 270
             y: 140
@@ -1454,11 +2689,24 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F057E", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+              - label:
+                  align: CENTER
+                  text: "\U000F057E"
+                  text_font: wk_f_ctrl
+                  text_color: 0xF5F6FA
             on_click:
-              - script.execute: {id: wk_radio_volume, delta: 0.05}
-        - label: {id: wk_lbl_volume, x: 227, y: 152, width: 42, text_align: CENTER, text: "",
-                  text_font: wk_f18, text_color: 0xF5F6FA}
+              - script.execute:
+                  id: wk_radio_volume
+                  delta: 0.05
+        - label:
+            id: wk_lbl_volume
+            x: 227
+            y: 152
+            width: 42
+            text_align: CENTER
+            text: ""
+            text_font: wk_f18
+            text_color: 0xF5F6FA
         - button:
             x: 70
             y: 195
@@ -1468,7 +2716,18 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {x: 6, align: LEFT_MID, text: "\U000F0594", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
-              - label: {id: wk_lbl_sleep, x: 14, align: CENTER, text: "Schlaftimer", text_font: wk_f18, text_color: 0xF5F6FA}
+              - label:
+                  x: 6
+                  align: LEFT_MID
+                  text: "\U000F0594"
+                  text_font: wk_f_ctrl
+                  text_color: 0xF5F6FA
+              - label:
+                  id: wk_lbl_sleep
+                  x: 14
+                  align: CENTER
+                  text: "Schlaftimer"
+                  text_font: wk_f18
+                  text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_radio_sleep
