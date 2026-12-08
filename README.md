@@ -66,7 +66,7 @@ Während das Radio läuft, wird das Wetter nicht aktualisiert.
 
 ### Sender pflegen
 
-Die Liste steht in `webradio.yaml` unter `wk_stations`, eine Zeile pro Sender im Format `Name|URL`. Unterstützt werden direkte **MP3-Streams über `http://`**. HTTPS, AAC, OGG, HLS und Playlist-Dateien funktionieren nicht. Nach Änderungen neu flashen.
+Die Liste steht in `CYD-Alarm-Clock.yaml` unter `wk_stations`, eine Zeile pro Sender im Format `Name|URL`. Unterstützt werden direkte **MP3-Streams über `http://`**. HTTPS, AAC, OGG, HLS und Playlist-Dateien funktionieren nicht. Nach Änderungen neu flashen.
 
 ## Nachtansicht
 
@@ -116,29 +116,26 @@ Wecker, Einstellungen und Standort schließen sich nach 30 Sekunden ohne Eingabe
 
 Der Wecker wird als ESPHome-Gerät eingebunden und stellt bereit:
 
-- je Wecker: Zeit, Ein/Aus, Tage, Name
-- **Schlummern**, **Wecker Stopp**, **Wecker Test** (Tasten)
+- je Wecker: Zeit, Ein/Aus, Tage, Name (Bereich Konfiguration)
+- **Schlummern**, **Wecker Stopp** (Tasten), **Wecker Test** (Taste, Bereich Diagnose)
 - **Wecker klingelt** (Binärsensor, z. B. für Licht-Automationen)
 - Mediaplayer **Radio**
-- die Einstellungen und den Standort
+- die Einstellungen und den Standort (Bereich Konfiguration)
 
-Der Wecker funktioniert auch ohne Home Assistant. Für Uhrzeit, Wetter und Radio braucht er eine Internetverbindung.
+Die Uhrzeit holt sich der Wecker zuerst von Home Assistant, solange die API-Verbindung steht; ist sie nicht verbunden, läuft er über sntp weiter. Der Wecker funktioniert auch ohne Home Assistant. Für Uhrzeit, Wetter und Radio braucht er eine Internetverbindung.
 
 ## Installation
 
 Voraussetzung ist ESPHome 2026.11.0 oder neuer.
 
 ```
-cyd-wecker/
-├── wecker.yaml      # main file: hardware, Wi-Fi, weather
-├── ui.yaml          # screens and alarm logic
-├── alarm.yaml       # one alarm slot
-├── webradio.yaml    # radio, stations, alarm tone
-├── secrets.yaml     # your credentials (not part of the project)
-├── components/      # dac_speaker, icy_info
-├── images/          # standby pictures
-├── sounds/          # alarm tone
-└── docs/imgs/       # screenshots for this file
+CYD-Alarm-Clock/
+├── CYD-Alarm-Clock.yaml   # hardware, Wi-Fi, weather, screens, alarm logic, radio
+├── secrets.yaml           # your credentials (not part of the project)
+├── components/            # dac_speaker, icy_info
+├── images/                # standby pictures
+├── sounds/                # alarm tone
+└── docs/imgs/             # screenshots for this file
 ```
 
 `secrets.yaml` anlegen:
@@ -153,7 +150,7 @@ api_encryption_key: "..." # 32 bytes, base64: openssl rand -base64 32
 Beim ersten Mal per USB flashen:
 
 ```bash
-esphome run wecker.yaml
+esphome run CYD-Alarm-Clock.yaml
 ```
 
 Spätere Änderungen gehen per WLAN. Änderungen im Abschnitt `esp32:` erfordern wieder USB.
@@ -162,7 +159,7 @@ Spätere Änderungen gehen per WLAN. Änderungen im Abschnitt `esp32:` erfordern
 
 | Problem | Abhilfe |
 |---|---|
-| Streifen oder Bildfehler | `data_rate` in `wecker.yaml` auf `40MHz` setzen |
+| Streifen oder Bildfehler | `data_rate` in `CYD-Alarm-Clock.yaml` auf `40MHz` setzen |
 | Board startet nicht | `flash_mode` und `flash_frequency` entfernen, per USB flashen |
 | `getaddrinfo() returns 202` | Der DNS-Server antwortet nicht; Netzwerk bzw. DNS prüfen |
 | Alarm bleibt stumm | Mit **Wecker Test** prüfen und ins Log schauen |
