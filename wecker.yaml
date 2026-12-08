@@ -17,6 +17,8 @@ esphome:
 
 esp32:
   board: esp32dev
+  flash_mode: qio          # faster flash access speeds up drawing
+  flash_frequency: 80MHz
   framework:
     type: esp-idf
     advanced:

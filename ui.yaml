@@ -261,6 +261,13 @@ script:
   - id: wk_leave_radio
     mode: restart
     then:
+      - lvgl.page.show: {id: wk_page_clock, animation: OUT_RIGHT, time: 300ms}
+      - delay: 350ms
+      - script.execute: wk_show
+
+  - id: wk_leave_edit
+    mode: restart
+    then:
       - lvgl.page.show: {id: wk_page_clock, animation: OUT_LEFT, time: 300ms}
       - delay: 350ms
       - script.execute: wk_show
@@ -393,10 +400,12 @@ script:
           esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
           esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
           const int i = id(wk_sel);
-          lv_label_set_text(id(wk_lbl_slot), str_sprintf("Wecker %d", i + 1).c_str());
-          lv_label_set_text(id(wk_lbl_edit_time), str_sprintf("%02d:%02d", t[i]->hour, t[i]->minute).c_str());
+          lv_label_set_text(id(wk_lbl_slot), str_sprintf("Wecker %d/3", i + 1).c_str());
+          lv_label_set_text(id(wk_lbl_hour), str_sprintf("%d Uhr", t[i]->hour).c_str());
+          lv_label_set_text(id(wk_lbl_minute), str_sprintf("%02d min", t[i]->minute).c_str());
           lv_label_set_text(id(wk_lbl_days), d[i]->current_option().c_str());
           lv_label_set_text(id(wk_lbl_on), o[i]->state ? "An" : "Aus");
+          lv_obj_set_style_bg_color(id(wk_btn_on), lv_color_hex(o[i]->state ? 0x8A5A14 : 0x252A36), 0);
 
   # After a change on the panel: redraw, then write to flash
   - id: wk_edited
@@ -624,8 +633,7 @@ interval:
                 condition:
                   lambda: 'return id(wk_page_edit)->is_showing();'
                 then:
-                  - lvgl.page.show: wk_page_clock
-                  - script.execute: wk_show
+                  - script.execute: wk_leave_edit
                 else:
                   - script.execute: wk_leave_settings
       - if:
@@ -648,8 +656,8 @@ lvgl:
       widgets:
         - label: {id: wk_ic_alarm, x: 10, y: 8, text: "\U000F0020", text_font: wk_f_icon, text_color: 0x8C95A8}
         - label: {id: wk_lbl_next, x: 32, y: 8, text: "Aus", text_font: wk_f13, text_color: 0x8C95A8}
-        - label: {id: wk_ic_radio, x: 227, y: 8, text: "\U000F0439", text_font: wk_f_icon, text_color: 0x8C95A8}
-        - label: {id: wk_ic_wifi, x: 260, y: 8, text: "\U000F05A9", text_font: wk_f_icon, text_color: 0x3A3F4B}
+        - label: {id: wk_ic_radio, x: 260, y: 8, text: "\U000F0439", text_font: wk_f_icon, text_color: 0x8C95A8}
+        - label: {id: wk_ic_wifi, x: 227, y: 8, text: "\U000F05A9", text_font: wk_f_icon, text_color: 0x3A3F4B}
         - label: {x: 293, y: 8, text: "\U000F0493", text_font: wk_f_icon, text_color: 0x8C95A8}
         - label: {id: wk_lbl_clock, x: 0, y: 24, width: 234, text_align: CENTER, text: "--:--",
                   text_font: wk_f_clock, text_color: 0xF5F6FA}
@@ -683,25 +691,25 @@ lvgl:
             shadow_width: 0
             on_short_click:
               - script.execute: wk_editor_show
-              - lvgl.page.show: wk_page_edit
+              - lvgl.page.show: {id: wk_page_edit, animation: OVER_RIGHT, time: 300ms}
             on_long_press:
               - script.execute: wk_stop
         # Radio icon
         - button:
-            x: 212
+            x: 250
             y: 0
-            width: 48
+            width: 36
             height: 40
             bg_opa: 0%
             shadow_width: 0
             on_short_click:
               - script.execute: wk_radio_show
-              - lvgl.page.show: {id: wk_page_radio, animation: OVER_RIGHT, time: 300ms}
+              - lvgl.page.show: {id: wk_page_radio, animation: OVER_LEFT, time: 300ms}
         # Gear icon, top right: all other settings
         - button:
-            x: 268
+            x: 286
             y: 0
-            width: 52
+            width: 34
             height: 40
             bg_opa: 0%
             shadow_width: 0
@@ -1254,152 +1262,52 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_lbl_slot, align: TOP_MID, y: 16, text: "Wecker 1", text_font: wk_f18, text_color: 0xF5F6FA}
-        - label: {id: wk_lbl_edit_time, align: TOP_MID, y: 92, text: "07:00",
-                  text_font: wk_f_temp, text_color: 0xF5F6FA}
+        - label: {id: wk_lbl_slot, x: 10, y: 10, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
         - button:
-            x: 8
-            y: 8
-            width: 52
-            height: 38
+            x: 186
+            y: 3
+            width: 68
+            height: 32
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
               - label:
                   align: CENTER
-                  text: "<"
-                  text_font: wk_f18
-                  text_color: 0xF5F6FA
-            on_click:
-              - lambda: 'id(wk_sel) = (id(wk_sel) + 2) % 3;'
-              - script.execute: wk_editor_show
-        - button:
-            x: 260
-            y: 8
-            width: 52
-            height: 38
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: ">"
-                  text_font: wk_f18
+                  text: "Seite"
+                  text_font: wk_f13
                   text_color: 0xF5F6FA
             on_click:
               - lambda: 'id(wk_sel) = (id(wk_sel) + 1) % 3;'
               - script.execute: wk_editor_show
         - button:
-            x: 72
-            y: 52
-            width: 80
+            x: 264
+            y: 3
+            width: 48
+            height: 32
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "\U000F0142"
+                  text_font: wk_f_icon
+                  text_color: 0xF5F6FA
+            on_click:
+              - script.execute: wk_leave_edit
+        - label: {x: 10, y: 49, text: "Aktiv", text_font: wk_f13, text_color: 0xD5D9E2}
+        - button:
+            id: wk_btn_on
+            x: 140
+            y: 41
+            width: 170
             height: 34
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "+"
-                  text_font: wk_f18
-                  text_color: 0xF5F6FA
-            on_click:
-              - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
-                  auto *e = t[id(wk_sel)];
-                  const int m = (e->hour * 60 + e->minute + (60) + 1440) % 1440;
-                  e->make_call().set_time(m / 60, m % 60, 0).perform();
-              - script.execute: wk_edited
-        - button:
-            x: 168
-            y: 52
-            width: 80
-            height: 34
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "+"
-                  text_font: wk_f18
-                  text_color: 0xF5F6FA
-            on_click:
-              - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
-                  auto *e = t[id(wk_sel)];
-                  const int m = (e->hour * 60 + e->minute + (5) + 1440) % 1440;
-                  e->make_call().set_time(m / 60, m % 60, 0).perform();
-              - script.execute: wk_edited
-        - button:
-            x: 72
-            y: 154
-            width: 80
-            height: 34
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "-"
-                  text_font: wk_f18
-                  text_color: 0xF5F6FA
-            on_click:
-              - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
-                  auto *e = t[id(wk_sel)];
-                  const int m = (e->hour * 60 + e->minute + (-60) + 1440) % 1440;
-                  e->make_call().set_time(m / 60, m % 60, 0).perform();
-              - script.execute: wk_edited
-        - button:
-            x: 168
-            y: 154
-            width: 80
-            height: 34
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "-"
-                  text_font: wk_f18
-                  text_color: 0xF5F6FA
-            on_click:
-              - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
-                  auto *e = t[id(wk_sel)];
-                  const int m = (e->hour * 60 + e->minute + (-5) + 1440) % 1440;
-                  e->make_call().set_time(m / 60, m % 60, 0).perform();
-              - script.execute: wk_edited
-        - button:
-            x: 8
-            y: 198
-            width: 112
-            height: 36
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  id: wk_lbl_days
-                  align: CENTER
-                  text: "Mo-Fr"
-                  text_font: wk_f18
-                  text_color: 0xF5F6FA
-            on_click:
-              - lambda: |-
-                  esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
-                  d[id(wk_sel)]->make_call().select_next(true).perform();
-              - script.execute: wk_edited
-        - button:
-            x: 126
-            y: 198
-            width: 68
-            height: 36
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
               - label:
                   id: wk_lbl_on
                   align: CENTER
-                  text: "Aus"
+                  text: ""
                   text_font: wk_f18
                   text_color: 0xF5F6FA
             on_click:
@@ -1407,22 +1315,116 @@ lvgl:
                   esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
                   o[id(wk_sel)]->toggle();
               - script.execute: wk_edited
+        - label: {x: 10, y: 88, text: "Stunde", text_font: wk_f13, text_color: 0xD5D9E2}
+        - label: {id: wk_lbl_hour, x: 188, y: 88, width: 70, text_align: CENTER, text: "",
+                  text_font: wk_f13, text_color: 0xF5F6FA}
         - button:
-            x: 200
-            y: 198
-            width: 112
-            height: 36
+            x: 140
+            y: 80
+            width: 46
+            height: 34
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
               - label:
                   align: CENTER
-                  text: "Fertig"
+                  text: "-"
                   text_font: wk_f18
                   text_color: 0xF5F6FA
             on_click:
-              - lvgl.page.show: wk_page_clock
-              - script.execute: wk_show
+              - lambda: |-
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
+                  auto *e = t[id(wk_sel)];
+                  const int h = (e->hour + (-1) + 24) % 24;
+                  const int m = (e->minute + (0) + 60) % 60;
+                  e->make_call().set_time(h, m, 0).perform();
+              - script.execute: wk_edited
+        - button:
+            x: 264
+            y: 80
+            width: 46
+            height: 34
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "+"
+                  text_font: wk_f18
+                  text_color: 0xF5F6FA
+            on_click:
+              - lambda: |-
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
+                  auto *e = t[id(wk_sel)];
+                  const int h = (e->hour + (1) + 24) % 24;
+                  const int m = (e->minute + (0) + 60) % 60;
+                  e->make_call().set_time(h, m, 0).perform();
+              - script.execute: wk_edited
+        - label: {x: 10, y: 127, text: "Minute", text_font: wk_f13, text_color: 0xD5D9E2}
+        - label: {id: wk_lbl_minute, x: 188, y: 127, width: 70, text_align: CENTER, text: "",
+                  text_font: wk_f13, text_color: 0xF5F6FA}
+        - button:
+            x: 140
+            y: 119
+            width: 46
+            height: 34
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "-"
+                  text_font: wk_f18
+                  text_color: 0xF5F6FA
+            on_click:
+              - lambda: |-
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
+                  auto *e = t[id(wk_sel)];
+                  const int h = (e->hour + (0) + 24) % 24;
+                  const int m = (e->minute + (-5) + 60) % 60;
+                  e->make_call().set_time(h, m, 0).perform();
+              - script.execute: wk_edited
+        - button:
+            x: 264
+            y: 119
+            width: 46
+            height: 34
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "+"
+                  text_font: wk_f18
+                  text_color: 0xF5F6FA
+            on_click:
+              - lambda: |-
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
+                  auto *e = t[id(wk_sel)];
+                  const int h = (e->hour + (0) + 24) % 24;
+                  const int m = (e->minute + (5) + 60) % 60;
+                  e->make_call().set_time(h, m, 0).perform();
+              - script.execute: wk_edited
+        - label: {x: 10, y: 166, text: "Tage", text_font: wk_f13, text_color: 0xD5D9E2}
+        - button:
+            x: 140
+            y: 158
+            width: 170
+            height: 34
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  id: wk_lbl_days
+                  align: CENTER
+                  text: ""
+                  text_font: wk_f18
+                  text_color: 0xF5F6FA
+            on_click:
+              - lambda: |-
+                  esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
+                  d[id(wk_sel)]->make_call().select_next(true).perform();
+              - script.execute: wk_edited
 
     - id: wk_page_ring
       bg_color: 0x111319
@@ -1477,11 +1479,11 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        - label: {id: wk_lbl_radio_time, x: 10, y: 6, text: "--:--", text_font: wk_f18, text_color: 0xF5F6FA}
-        - label: {x: 190, y: 8, text: "\U000F0020", text_font: wk_f_icon, text_color: 0xFFB340}
-        - label: {id: wk_lbl_radio_next, x: 212, y: 9, text: "Aus", text_font: wk_f13, text_color: 0x8C95A8}
+        - label: {id: wk_lbl_radio_time, x: 66, y: 10, text: "--:--", text_font: wk_f18, text_color: 0xF5F6FA}
+        - label: {x: 244, y: 8, text: "\U000F0020", text_font: wk_f_icon, text_color: 0xFFB340}
+        - label: {id: wk_lbl_radio_next, x: 266, y: 9, text: "Aus", text_font: wk_f13, text_color: 0x8C95A8}
         - button:
-            x: 264
+            x: 8
             y: 3
             width: 48
             height: 32
@@ -1489,7 +1491,7 @@ lvgl:
             bg_color: 0x252A36
             shadow_width: 0
             widgets:
-              - label: {align: CENTER, text: "\U000F0142", text_font: wk_f_icon, text_color: 0xF5F6FA}
+              - label: {align: CENTER, text: "\U000F0141", text_font: wk_f_icon, text_color: 0xF5F6FA}
             on_click:
               - script.execute: wk_leave_radio
         - label: {x: 10, y: 50, text: "\U000F0439", text_font: wk_f_ctrl, text_color: 0xFFB340}

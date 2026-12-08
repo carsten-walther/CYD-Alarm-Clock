@@ -1,0 +1,172 @@
+# CYD-Wecker
+
+Ein Wecker mit Internetradio für das „Cheap Yellow Display“ (Sunton ESP32-2432S024R, 2,4", 320×240, Touch), gebaut mit ESPHome. Bedient wird er am Touchdisplay oder über Home Assistant.
+
+![Uhr](docs/imgs/01-uhr.png)
+
+## Funktionen im Überblick
+
+- Drei Weckzeiten mit eigenem Wochenrhythmus
+- Sanftes Wecken: Sonnenaufgang über die Displaybeleuchtung, RGB-LED und ansteigende Lautstärke
+- Schlummerfunktion
+- Internetradio mit Schlaftimer
+- Wetteranzeige (Open-Meteo)
+- Rote Nachtansicht und Standby mit überblendenden Bildern
+- Einbindung in Home Assistant
+
+## Hauptbildschirm
+
+Links stehen Uhrzeit und Datum, rechts das Wetter: aktuelle Temperatur, Himmel, Höchst- und Tiefstwert, Luftfeuchte und gefühlte Temperatur. Oben links wird die nächste Weckzeit angezeigt.
+
+| Symbol | Funktion | Der Screen kommt von |
+|---|---|---|
+| Wecker (oben links) | Weckzeiten einstellen | links |
+| Radio | Internetradio, leuchtet orange bei Wiedergabe | rechts |
+| Zahnrad (oben rechts) | Einstellungen | rechts |
+| WLAN | zeigt nur die Verbindung an | – |
+
+Der Zurück-Pfeil eines Screens zeigt immer in Richtung Hauptbildschirm.
+
+## Wecker
+
+![Wecker](docs/imgs/04-wecker.png)
+
+Mit **Seite** wechselst du zwischen Wecker 1 bis 3.
+
+| Zeile | Bedeutung |
+|---|---|
+| Aktiv | Wecker an oder aus |
+| Stunde | Weckstunde |
+| Minute | in 5-Minuten-Schritten |
+| Tage | Einmal, Jeden Tag, Mo-Fr, Sa+So |
+
+Ein Wecker mit „Einmal“ schaltet sich nach dem Auslösen selbst aus. Jeder Wecker kann in Home Assistant einen Namen bekommen, der beim Alarm angezeigt wird.
+
+## Alarm
+
+![Alarm](docs/imgs/10-alarm.png)
+
+1. **Vor der Weckzeit** wird das Display langsam heller (Sonnenaufgang, Standard 15 Minuten).
+2. **Beim Alarm** läuft der Weckton. Die Lautstärke steigt innerhalb einer Minute auf den eingestellten Wert, die RGB-LED wird im selben Zeitraum warmweiß heller. Ein laufendes Radio wird beendet.
+3. **Schlummern** unterbricht den Alarm für die eingestellte Zeit (Standard 9 Minuten).
+4. **Stopp** muss gedrückt gehalten werden, damit der Alarm nicht versehentlich endet.
+
+Während des Schlummerns beendet langes Drücken auf den Hauptbildschirm den Alarm ganz. Ohne Reaktion hört er nach 30 Minuten von selbst auf.
+
+## Radio
+
+![Radio](docs/imgs/05-radio.png)
+
+- Vorheriger Sender, Start/Stopp, nächster Sender
+- Lautstärke in 5-%-Schritten
+- Titel und Bitrate, sofern der Sender sie mitliefert
+- **Schlaftimer:** jedes Tippen wechselt zwischen 15, 30, 45, 60, 90 Minuten und aus
+
+Während das Radio läuft, wird das Wetter nicht aktualisiert.
+
+### Sender pflegen
+
+Die Liste steht in `webradio.yaml` unter `wk_stations`, eine Zeile pro Sender im Format `Name|URL`. Unterstützt werden direkte **MP3-Streams über `http://`**. HTTPS, AAC, OGG, HLS und Playlist-Dateien funktionieren nicht. Nach Änderungen neu flashen.
+
+## Nachtansicht
+
+![Nacht](docs/imgs/02-nacht.png)
+
+Zwischen „Nacht ab“ und „Nacht bis“ (Standard 22 bis 6 Uhr) zeigt der Wecker nur große rote Ziffern und die nächste Weckzeit bei geringer Helligkeit.
+
+- Ein Tippen zeigt für 15 Sekunden den Hauptbildschirm, weiterhin gedimmt.
+- Die Nachtansicht hat Vorrang vor dem Standby.
+- Änderungen an den Nachtzeiten wirken erst nach dem Verlassen der Einstellungen.
+
+## Standby
+
+![Standby](docs/imgs/03-standby.png)
+
+Tagsüber erscheinen nach 3 Minuten ohne Eingabe abstrakte Bilder, die ineinander überblenden. Unten rechts bleibt die Uhrzeit sichtbar. Ein Tippen führt zurück zur Uhr. Während Sonnenaufgang, Alarm und Schlummern gibt es keinen Standby.
+
+Eigene Bilder: `images/art1.png` bis `art3.png` ersetzen (160×120 Pixel).
+
+## Einstellungen
+
+| Seite 1 | Seite 2 | Seite 3 |
+|---|---|---|
+| ![Einstellungen 1](docs/imgs/06-einstellungen-1.png) | ![Einstellungen 2](docs/imgs/07-einstellungen-2.png) | ![Einstellungen 3](docs/imgs/08-einstellungen-3.png) |
+
+Mit **Seite** blätterst du weiter. Auf Seite 3 öffnet **Standort für das Wetter** die Eingabe von Breiten- und Längengrad:
+
+![Standort](docs/imgs/09-standort.png)
+
+| Einstellung | Standard |
+|---|---|
+| Standby-Bilder | An |
+| Standby-Helligkeit | 40 % |
+| Standby nach | 3 min |
+| Bildwechsel | 30 s |
+| Wetteranzeige | An |
+| Schlummerzeit | 9 min |
+| Lautstärke (Weckton) | 70 % |
+| Sonnenaufgang | 15 min |
+| Nacht ab / bis | 22 / 6 Uhr |
+| Nacht-Helligkeit | 20 % |
+| Standort für das Wetter | 51,05 / 13,74 |
+
+Wecker, Einstellungen und Standort schließen sich nach 30 Sekunden ohne Eingabe, das Radio nur nachts. Alle Werte bleiben nach einem Neustart erhalten.
+
+## Home Assistant
+
+Der Wecker wird als ESPHome-Gerät eingebunden und stellt bereit:
+
+- je Wecker: Zeit, Ein/Aus, Tage, Name
+- **Schlummern**, **Wecker Stopp**, **Wecker Test** (Tasten)
+- **Wecker klingelt** (Binärsensor, z. B. für Licht-Automationen)
+- Mediaplayer **Radio**
+- die Einstellungen und den Standort
+
+Der Wecker funktioniert auch ohne Home Assistant. Für Uhrzeit, Wetter und Radio braucht er eine Internetverbindung.
+
+## Installation
+
+Voraussetzung ist ESPHome 2026.11.0 oder neuer.
+
+```
+cyd-wecker/
+├── wecker.yaml      # main file: hardware, Wi-Fi, weather
+├── ui.yaml          # screens and alarm logic
+├── alarm.yaml       # one alarm slot
+├── webradio.yaml    # radio, stations, alarm tone
+├── secrets.yaml     # your credentials (not part of the project)
+├── components/      # dac_speaker, icy_info
+├── images/          # standby pictures
+├── sounds/          # alarm tone
+└── docs/imgs/       # screenshots for this file
+```
+
+`secrets.yaml` anlegen:
+
+```yaml
+wifi_ssid: "..."
+wifi_password: "..."
+wifi_ap_password: "..."   # fallback access point, at least 8 characters
+api_encryption_key: "..." # 32 bytes, base64: openssl rand -base64 32
+```
+
+Beim ersten Mal per USB flashen:
+
+```bash
+esphome run wecker.yaml
+```
+
+Spätere Änderungen gehen per WLAN. Änderungen im Abschnitt `esp32:` erfordern wieder USB.
+
+## Fehlersuche
+
+| Problem | Abhilfe |
+|---|---|
+| Streifen oder Bildfehler | `data_rate` in `wecker.yaml` auf `40MHz` setzen |
+| Board startet nicht | `flash_mode` und `flash_frequency` entfernen, per USB flashen |
+| `getaddrinfo() returns 202` | Der DNS-Server antwortet nicht; Netzwerk bzw. DNS prüfen |
+| Alarm bleibt stumm | Mit **Wecker Test** prüfen und ins Log schauen |
+
+## Grenzen
+
+Das Board hat kein PSRAM, Arbeitsspeicher und Flash sind knapp. Der Weckton läuft über denselben Audio-Player wie das Radio. Startet dieser nicht, gibt es keinen Ersatzton, verlass dich bei wichtigen Terminen also nicht allein auf diesen Wecker, bevor er sich bewährt hat.

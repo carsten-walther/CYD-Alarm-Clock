@@ -12,11 +12,10 @@ globals:
     restore_value: false
     initial_value: |-
       {
+        "80s80s|http://streams.80s80s.de/web/mp3-192/streams.80s80s.de/",
         "Klassik Radio|http://live.streams.klassikradio.de/klassikradio-deutschland/stream/mp3",
         "Toggo Radio|http://radio.toggo.de/live/mp3-128/airable",
-        "BEATS Radio|http://stream.klassikradio.de/beats/mp3",
-        "80s80s|http://streams.80s80s.de/web/mp3-192/streams.80s80s.de/",
-        "90s90s|http://streams.90s90s.de/90s00s/mp3-192/streams.90s90s.de/"
+        "BEATS Radio|http://stream.klassikradio.de/beats/mp3"
       }
   - {id: wk_station, type: int, restore_value: true, initial_value: "0"}
   - {id: wk_bitrate, type: int, initial_value: "0"}
