@@ -1,12 +1,12 @@
 # User interface and alarm logic. Independent of the board: wecker.yaml supplies
 # the display, touch, a time source with id "clk", the lights "backlight" and
-# "alarm_led" (RGB) and a tone player "buzzer".
+# "alarm_led" (RGB) and the scripts of webradio.yaml.
 
 substitutions:
   # First-boot location; wecker.yaml overrides it, the settings page changes it
   latitude: "51.05"
   longitude: "13.74"
-  glyphs: " !%()+,-./0123456789:<>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß°·"
+  glyphs: " !%()+,-./0123456789:<>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß°·#$&'*;=@_|éèêëáàâíìîóòôúùûçñÉÈÁÀ–’…"
   font_text: "gfonts://Barlow@500"
   font_digits: "gfonts://Barlow Condensed@600"
   font_icons: "https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf"
@@ -15,8 +15,6 @@ packages:
   alarm1: !include {file: alarm.yaml, vars: {n: 1}}
   alarm2: !include {file: alarm.yaml, vars: {n: 2}}
   alarm3: !include {file: alarm.yaml, vars: {n: 3}}
-  alarm4: !include {file: alarm.yaml, vars: {n: 4}}
-  alarm5: !include {file: alarm.yaml, vars: {n: 5}}
 
 # Standby pictures, 160x120 each, shown at double size
 image:
@@ -39,18 +37,6 @@ image:
     file: images/art3.png
     id: wk_art_3
     type: RGB565
-  - platform: file
-    file: images/art4.png
-    id: wk_art_4
-    type: RGB565
-  - platform: file
-    file: images/art5.png
-    id: wk_art_5
-    type: RGB565
-  - platform: file
-    file: images/art6.png
-    id: wk_art_6
-    type: RGB565
 
 font:
   - {file: "${font_digits}", id: wk_f_clock, size: 112, bpp: 4, glyphs: "0123456789:-"}
@@ -68,10 +54,12 @@ font:
         glyphs: ["\U000F005D", "\U000F0045", "\U000F058E", "\U000F050F"]
   - {file: "${font_digits}", id: wk_f_ring, size: 58, bpp: 4, glyphs: "0123456789:-"}
   - {file: "${font_digits}", id: wk_f_big, size: 30, bpp: 4, glyphs: "${glyphs}"}
+  # radio controls: previous, next, stop, play, volume -/+, radio, sleep
+  - {file: "${font_icons}", id: wk_f_ctrl, size: 26, bpp: 4, glyphs: ["\U000F04AE", "\U000F04AD", "\U000F04DB", "\U000F040A", "\U000F057F", "\U000F057E", "\U000F0439", "\U000F0594"]}
   # snooze, close
   - {file: "${font_icons}", id: wk_f_action, size: 40, bpp: 4, glyphs: ["\U000F068E", "\U000F0156"]}
   # alarm, snooze, wifi, gear
-  - {file: "${font_icons}", id: wk_f_icon, size: 17, bpp: 4, glyphs: ["\U000F0020", "\U000F068E", "\U000F05A9", "\U000F0493"]}
+  - {file: "${font_icons}", id: wk_f_icon, size: 17, bpp: 4, glyphs: ["\U000F0020", "\U000F068E", "\U000F05A9", "\U000F0493", "\U000F0439", "\U000F0141"]}
   - file: "${font_icons}"
     id: wk_f_weather
     size: 31
@@ -92,7 +80,6 @@ globals:
   - {id: wk_standby_ok, type: bool, initial_value: "false"}
   - {id: wk_peek, type: bool, initial_value: "false"}    # day view opened at night
   - {id: wk_options, type: int, initial_value: "-1"}     # switch states last applied
-  - {id: wk_ticks, type: int, initial_value: "0"}        # ring time in 200 ms steps
 
 switch:
   - {platform: template, id: wk_standby_on, name: "Standby-Bilder", optimistic: true, restore_mode: RESTORE_DEFAULT_ON}
@@ -176,13 +163,13 @@ script:
           lv_label_set_text(id(wk_lbl_date), str_sprintf("%s, %d. %s", DAYS[now.day_of_week - 1],
                             now.day_of_month, MONTHS[now.month - 1]).c_str());
 
-          esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3), id(wk_time_4), id(wk_time_5)};
-          esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3), id(wk_on_4), id(wk_on_5)};
-          esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3), id(wk_days_4), id(wk_days_5)};
+          esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
+          esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
+          esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
           // Minutes until the next enabled alarm, looking one week ahead
           int best = 100000, slot = -1;
           const int now_min = now.hour * 60 + now.minute;
-          for (int i = 0; i < 5; i++) {
+          for (int i = 0; i < 3; i++) {
             if (!o[i]->state) continue;
             const int days = d[i]->active_index().value_or(0);
             for (int ahead = 0; ahead <= 7; ahead++) {
@@ -202,12 +189,15 @@ script:
           if (snoozing) next = "Schlummert - halten = Stopp";
           else if (slot >= 0) next = str_sprintf("%02d:%02d", t[slot]->hour, t[slot]->minute);
           lv_label_set_text(id(wk_lbl_next), next.c_str());
+          lv_label_set_text(id(wk_lbl_radio_time), hhmm.c_str());
+          lv_label_set_text(id(wk_lbl_radio_next),
+                            slot >= 0 ? str_sprintf("%02d:%02d", t[slot]->hour, t[slot]->minute).c_str() : "Aus");
 
           // Night view: alarm time below the clock, nothing if no alarm is set
           lv_label_set_text(id(wk_ic_night), snoozing ? "\U000F068E" : "\U000F0020");
           lv_label_set_text(id(wk_lbl_night_next), next.c_str());
-          if (snoozing || slot >= 0) lv_obj_remove_flag(id(wk_night_alarm), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(wk_night_alarm), LV_OBJ_FLAG_HIDDEN);
+          if (snoozing || slot >= 0) lv_obj_set_hidden(id(wk_night_alarm), false);
+          else lv_obj_set_hidden(id(wk_night_alarm), true);
 
           const int from = (int) id(wk_night_from).state, to = (int) id(wk_night_to).state;
           // The night usually wraps around midnight
@@ -241,6 +231,8 @@ script:
           condition:
             lambda: 'return id(wk_night_view) && (id(wk_page_clock)->is_showing() || id(wk_page_standby)->is_showing());'
           then:
+            # The old screen is redrawn during the fade, so make the picture cheap
+            - lambda: 'lv_image_set_antialias(id(wk_img_bottom), false);'
             - lvgl.page.show: {id: wk_page_night, animation: FADE_IN, time: 2000ms}
       - if:
           condition:
@@ -271,11 +263,11 @@ script:
       - lambda: |-
           auto now = id(clk).now();
           if (!now.is_valid()) return;
-          esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3), id(wk_time_4), id(wk_time_5)};
-          esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3), id(wk_on_4), id(wk_on_5)};
-          esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3), id(wk_days_4), id(wk_days_5)};
+          esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
+          esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
+          esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
           const bool weekend = now.day_of_week == 1 || now.day_of_week == 7;
-          for (int i = 0; i < 5; i++) {
+          for (int i = 0; i < 3; i++) {
             if (!o[i]->state || t[i]->hour != now.hour || t[i]->minute != now.minute) continue;
             const int days = d[i]->active_index().value_or(0);
             if ((days == 2 && weekend) || (days == 3 && !weekend)) continue;
@@ -291,9 +283,8 @@ script:
       - script.stop: wk_snooze_wait
       - lambda: |-
           id(wk_ringing) = true;
-          id(wk_ticks) = 0;
       - lambda: |-
-          esphome::text::Text *n[] = {id(wk_name_1), id(wk_name_2), id(wk_name_3), id(wk_name_4), id(wk_name_5)};
+          esphome::text::Text *n[] = {id(wk_name_1), id(wk_name_2), id(wk_name_3)};
           // "WECKER · NAME"; without a name the slot number is shown
           std::string name = "TEST";
           const int i = id(wk_active);
@@ -334,26 +325,16 @@ script:
           id: alarm_led
           brightness: 100%
           transition_length: 60s
-      # Repeat the tune; volume rises over one minute. Gives up after 30 minutes.
-      - while:
-          condition:
-            lambda: 'return id(wk_ticks) < 9000;'
-          then:
-            - lambda: |-
-                const float target = id(wk_volume).state / 100.0f;
-                const float v = std::min(1.0f, 0.1f + id(wk_ticks) / 300.0f) * target;
-                // PWM duty 0.5 is the loudest; squared for an even-sounding ramp
-                id(buzzer).set_gain(0.5f * v * v);
-                if (!id(buzzer).is_playing()) id(buzzer).play("wake:d=8,o=6,b=140:c,e,g,c7,p,c,e,g,c7,2p");
-                id(wk_ticks)++;
-            - delay: 200ms
+      # Tone from webradio.yaml. Gives up after 30 minutes.
+      - script.execute: wk_tone_start
+      - delay: 30min
       - script.execute: wk_stop
 
   - id: wk_silence
     then:
       - lambda: |-
           id(wk_ringing) = false;
-          id(buzzer).stop();
+      - script.execute: wk_tone_stop
       - light.turn_off:
           id: alarm_led
           transition_length: 0s
@@ -394,9 +375,9 @@ script:
   - id: wk_editor_show
     then:
       - lambda: |-
-          esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3), id(wk_time_4), id(wk_time_5)};
-          esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3), id(wk_on_4), id(wk_on_5)};
-          esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3), id(wk_days_4), id(wk_days_5)};
+          esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
+          esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
+          esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
           const int i = id(wk_sel);
           lv_label_set_text(id(wk_lbl_slot), str_sprintf("Wecker %d", i + 1).c_str());
           lv_label_set_text(id(wk_lbl_edit_time), str_sprintf("%02d:%02d", t[i]->hour, t[i]->minute).c_str());
@@ -417,27 +398,38 @@ script:
   - id: wk_slideshow
     mode: restart
     then:
-      - lambda: 'lv_obj_set_style_image_opa(id(wk_img_top), 0, 0);'
+      - lambda: |-
+          lv_anim_delete(id(wk_img_top), nullptr);
+          lv_obj_set_style_image_opa(id(wk_img_top), 0, 0);
+          lv_image_set_antialias(id(wk_img_bottom), true);
       - while:
           condition:
             lambda: 'return id(wk_page_standby)->is_showing();'
           then:
             - delay: !lambda 'return (uint32_t) id(wk_slide_sec).state * 1000;'
             - lambda: |-
-                esphome::image::Image *art[] = {id(wk_art_1), id(wk_art_2), id(wk_art_3),
-                                                id(wk_art_4), id(wk_art_5), id(wk_art_6)};
-                id(wk_art) = (id(wk_art) + 1) % 6;
+                esphome::image::Image *art[] = {id(wk_art_1), id(wk_art_2), id(wk_art_3)};
+                id(wk_art) = (id(wk_art) + 1) % 3;
                 lv_image_set_src(id(wk_img_top), art[id(wk_art)]->get_lv_image_dsc());
-            - repeat:
-                count: 40
-                then:
-                  - lambda: 'lv_obj_set_style_image_opa(id(wk_img_top), (iteration + 1) * 255 / 40, 0);'
-                  - delay: 100ms
+                // Smoothing the scaled pictures costs too much time per frame
+                lv_image_set_antialias(id(wk_img_bottom), false);
+                lv_image_set_antialias(id(wk_img_top), false);
+                // Time based: draws as many frames as the board manages, never lags behind
+                lv_anim_t a;
+                lv_anim_init(&a);
+                lv_anim_set_var(&a, id(wk_img_top));
+                lv_anim_set_values(&a, 0, 255);
+                lv_anim_set_duration(&a, 3000);
+                lv_anim_set_exec_cb(&a, [](void *obj, int32_t opa) {
+                  lv_obj_set_style_image_opa(static_cast<lv_obj_t *>(obj), opa, 0);
+                });
+                lv_anim_start(&a);
+            - delay: 3200ms
             - lambda: |-
-                esphome::image::Image *art[] = {id(wk_art_1), id(wk_art_2), id(wk_art_3),
-                                                id(wk_art_4), id(wk_art_5), id(wk_art_6)};
+                esphome::image::Image *art[] = {id(wk_art_1), id(wk_art_2), id(wk_art_3)};
                 lv_image_set_src(id(wk_img_bottom), art[id(wk_art)]->get_lv_image_dsc());
                 lv_obj_set_style_image_opa(id(wk_img_top), 0, 0);
+                lv_image_set_antialias(id(wk_img_bottom), true);
 
   # Without weather the time column moves to the middle of the screen
   - id: wk_apply_options
@@ -448,8 +440,8 @@ script:
           lv_obj_t *column[] = {id(wk_divider), id(wk_ic_weather), id(wk_lbl_temp), id(wk_lbl_sky),
                                 id(wk_lbl_details), id(wk_lbl_ring_weather)};
           for (auto *obj : column) {
-            if (weather) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+            if (weather) lv_obj_set_hidden(obj, false);
+            else lv_obj_set_hidden(obj, true);
           }
           lv_obj_set_width(id(wk_lbl_clock), weather ? 234 : 320);
           lv_obj_set_width(id(wk_lbl_date), weather ? 234 : 320);
@@ -472,27 +464,27 @@ script:
           lv_obj_t *states[] = {id(wk_set_state_0), id(wk_set_state_1), id(wk_set_state_2), id(wk_set_state_3), id(wk_set_state_4)};
           for (int r = 0; r < 5; r++) {
             const int i = id(wk_set_page) * 5 + r;
-            if (i >= 11) { lv_obj_add_flag(rows[r], LV_OBJ_FLAG_HIDDEN); continue; }
-            lv_obj_remove_flag(rows[r], LV_OBJ_FLAG_HIDDEN);
+            if (i >= 11) { lv_obj_set_hidden(rows[r], true); continue; }
+            lv_obj_set_hidden(rows[r], false);
             lv_label_set_text(names[r], NAMES[i]);
             const bool toggle = sw[i] != nullptr;
             lv_obj_t *stepper[] = {minus[r], values[r], plus[r]};
             for (auto *obj : stepper) {
-              if (toggle) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
-              else lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+              if (toggle) lv_obj_set_hidden(obj, true);
+              else lv_obj_set_hidden(obj, false);
             }
             if (toggle) {
-              lv_obj_remove_flag(toggles[r], LV_OBJ_FLAG_HIDDEN);
+              lv_obj_set_hidden(toggles[r], false);
               lv_label_set_text(states[r], sw[i]->state ? "An" : "Aus");
               lv_obj_set_style_bg_color(toggles[r], lv_color_hex(sw[i]->state ? 0x8A5A14 : 0x252A36), 0);
             } else {
-              lv_obj_add_flag(toggles[r], LV_OBJ_FLAG_HIDDEN);
+              lv_obj_set_hidden(toggles[r], true);
               lv_label_set_text(values[r], str_sprintf("%.0f%s", num[i]->state, UNITS[i]).c_str());
             }
           }
           // The location button sits below the single row of the last page
-          if (id(wk_set_page) == 2) lv_obj_remove_flag(id(wk_btn_location), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(wk_btn_location), LV_OBJ_FLAG_HIDDEN);
+          if (id(wk_set_page) == 2) lv_obj_set_hidden(id(wk_btn_location), false);
+          else lv_obj_set_hidden(id(wk_btn_location), true);
           lv_label_set_text(id(wk_set_title), str_sprintf("Einstellungen %d/3", id(wk_set_page) + 1).c_str());
 
   - id: wk_settings_change
@@ -598,6 +590,15 @@ interval:
           then:
             - lambda: 'id(wk_peek) = false;'
             - script.execute: wk_show
+      # At night the radio page gives way to the night view
+      - if:
+          condition:
+            lambda: |-
+              return id(wk_night_view) && id(wk_page_radio)->is_showing() &&
+                     lv_display_get_inactive_time(nullptr) >= 30000;
+          then:
+            - lvgl.page.show: wk_page_clock
+            - script.execute: wk_show
       # Alarm editor and settings close after 30 s without input
       - if:
           condition:
@@ -619,7 +620,7 @@ interval:
             - script.execute: wk_slideshow
 
 lvgl:
-  buffer_size: 25%
+  buffer_size: 10%    # RAM is needed for the audio stream
   pages:
     - id: wk_page_clock
       bg_color: 0x111319
@@ -628,6 +629,7 @@ lvgl:
       widgets:
         - label: {id: wk_ic_alarm, x: 10, y: 8, text: "\U000F0020", text_font: wk_f_icon, text_color: 0x8C95A8}
         - label: {id: wk_lbl_next, x: 32, y: 8, text: "Aus", text_font: wk_f13, text_color: 0x8C95A8}
+        - label: {id: wk_ic_radio, x: 227, y: 8, text: "\U000F0439", text_font: wk_f_icon, text_color: 0x8C95A8}
         - label: {id: wk_ic_wifi, x: 260, y: 8, text: "\U000F05A9", text_font: wk_f_icon, text_color: 0x3A3F4B}
         - label: {x: 293, y: 8, text: "\U000F0493", text_font: wk_f_icon, text_color: 0x8C95A8}
         - label: {id: wk_lbl_clock, x: 0, y: 24, width: 234, text_align: CENTER, text: "--:--",
@@ -665,6 +667,17 @@ lvgl:
               - lvgl.page.show: wk_page_edit
             on_long_press:
               - script.execute: wk_stop
+        # Radio icon
+        - button:
+            x: 212
+            y: 0
+            width: 48
+            height: 40
+            bg_opa: 0%
+            shadow_width: 0
+            on_short_click:
+              - script.execute: wk_radio_show
+              - lvgl.page.show: wk_page_radio
         # Gear icon, top right: all other settings
         - button:
             x: 268
@@ -1239,7 +1252,7 @@ lvgl:
                   text_font: wk_f18
                   text_color: 0xF5F6FA
             on_click:
-              - lambda: 'id(wk_sel) = (id(wk_sel) + 4) % 5;'
+              - lambda: 'id(wk_sel) = (id(wk_sel) + 2) % 3;'
               - script.execute: wk_editor_show
         - button:
             x: 260
@@ -1255,7 +1268,7 @@ lvgl:
                   text_font: wk_f18
                   text_color: 0xF5F6FA
             on_click:
-              - lambda: 'id(wk_sel) = (id(wk_sel) + 1) % 5;'
+              - lambda: 'id(wk_sel) = (id(wk_sel) + 1) % 3;'
               - script.execute: wk_editor_show
         - button:
             x: 72
@@ -1272,7 +1285,7 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3), id(wk_time_4), id(wk_time_5)};
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
                   auto *e = t[id(wk_sel)];
                   const int m = (e->hour * 60 + e->minute + (60) + 1440) % 1440;
                   e->make_call().set_time(m / 60, m % 60, 0).perform();
@@ -1292,7 +1305,7 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3), id(wk_time_4), id(wk_time_5)};
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
                   auto *e = t[id(wk_sel)];
                   const int m = (e->hour * 60 + e->minute + (5) + 1440) % 1440;
                   e->make_call().set_time(m / 60, m % 60, 0).perform();
@@ -1312,7 +1325,7 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3), id(wk_time_4), id(wk_time_5)};
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
                   auto *e = t[id(wk_sel)];
                   const int m = (e->hour * 60 + e->minute + (-60) + 1440) % 1440;
                   e->make_call().set_time(m / 60, m % 60, 0).perform();
@@ -1332,7 +1345,7 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - lambda: |-
-                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3), id(wk_time_4), id(wk_time_5)};
+                  esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
                   auto *e = t[id(wk_sel)];
                   const int m = (e->hour * 60 + e->minute + (-5) + 1440) % 1440;
                   e->make_call().set_time(m / 60, m % 60, 0).perform();
@@ -1353,7 +1366,7 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - lambda: |-
-                  esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3), id(wk_days_4), id(wk_days_5)};
+                  esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
                   d[id(wk_sel)]->make_call().select_next(true).perform();
               - script.execute: wk_edited
         - button:
@@ -1372,7 +1385,7 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - lambda: |-
-                  esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3), id(wk_on_4), id(wk_on_5)};
+                  esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
                   o[id(wk_sel)]->toggle();
               - script.execute: wk_edited
         - button:
@@ -1439,3 +1452,105 @@ lvgl:
             # Hold only, so a sleepy tap cannot switch the alarm off
             on_long_press:
               - script.execute: wk_stop
+
+    - id: wk_page_radio
+      bg_color: 0x111319
+      pad_all: 0
+      scrollbar_mode: "OFF"
+      widgets:
+        - label: {x: 4, y: 8, text: "\U000F0141", text_font: wk_f_icon, text_color: 0x8C95A8}
+        - label: {id: wk_lbl_radio_time, x: 24, y: 6, text: "--:--", text_font: wk_f18, text_color: 0xF5F6FA}
+        - label: {x: 244, y: 8, text: "\U000F0020", text_font: wk_f_icon, text_color: 0xFFB340}
+        - label: {id: wk_lbl_radio_next, x: 266, y: 9, text: "Aus", text_font: wk_f13, text_color: 0x8C95A8}
+        # Time, top left: back to the clock
+        - button:
+            x: 0
+            y: 0
+            width: 100
+            height: 38
+            bg_opa: 0%
+            shadow_width: 0
+            on_click:
+              - lvgl.page.show: wk_page_clock
+              - script.execute: wk_show
+        - label: {x: 10, y: 50, text: "\U000F0439", text_font: wk_f_ctrl, text_color: 0xFFB340}
+        - label: {id: wk_lbl_station, x: 44, y: 44, width: 266, height: 38, long_mode: DOT, text: "",
+                  text_font: wk_f_big, text_color: 0xF5F6FA}
+        - label: {id: wk_lbl_radio_title, x: 10, y: 86, width: 300, height: 23, long_mode: DOT, text: "",
+                  text_font: wk_f18, text_color: 0x8C95A8}
+        - label: {id: wk_lbl_radio_status, x: 10, y: 114, text: "", text_font: wk_f13, text_color: 0x8C95A8}
+        - button:
+            x: 10
+            y: 140
+            width: 46
+            height: 44
+            radius: 10
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label: {align: CENTER, text: "\U000F04AE", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+            on_click:
+              - script.execute: {id: wk_radio_step, delta: -1}
+        - button:
+            x: 62
+            y: 140
+            width: 62
+            height: 44
+            radius: 10
+            bg_color: 0xFFB340
+            shadow_width: 0
+            widgets:
+              - label: {id: wk_ic_play, align: CENTER, text: "\U000F040A", text_font: wk_f_ctrl, text_color: 0x111319}
+            on_click:
+              - script.execute: wk_radio_toggle
+        - button:
+            x: 130
+            y: 140
+            width: 46
+            height: 44
+            radius: 10
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label: {align: CENTER, text: "\U000F04AD", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+            on_click:
+              - script.execute: {id: wk_radio_step, delta: 1}
+        - button:
+            x: 186
+            y: 140
+            width: 40
+            height: 44
+            radius: 10
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label: {align: CENTER, text: "\U000F057F", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+            on_click:
+              - script.execute: {id: wk_radio_volume, delta: -0.05}
+        - button:
+            x: 270
+            y: 140
+            width: 40
+            height: 44
+            radius: 10
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label: {align: CENTER, text: "\U000F057E", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+            on_click:
+              - script.execute: {id: wk_radio_volume, delta: 0.05}
+        - label: {id: wk_lbl_volume, x: 227, y: 152, width: 42, text_align: CENTER, text: "",
+                  text_font: wk_f18, text_color: 0xF5F6FA}
+        - button:
+            x: 70
+            y: 195
+            width: 180
+            height: 36
+            radius: 10
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label: {x: 6, align: LEFT_MID, text: "\U000F0594", text_font: wk_f_ctrl, text_color: 0xF5F6FA}
+              - label: {id: wk_lbl_sleep, x: 14, align: CENTER, text: "Schlaftimer", text_font: wk_f18, text_color: 0xF5F6FA}
+            on_click:
+              - script.execute: wk_radio_sleep
