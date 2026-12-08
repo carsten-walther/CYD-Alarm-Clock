@@ -627,7 +627,7 @@ button:
       - script.execute: wk_wake
   - platform: template
     name: "Wecker Test"
-    entity_category: config
+    entity_category: diagnostic
     on_press:
       - lambda: 'id(wk_active) = -1;'
       - script.execute: wk_ring
