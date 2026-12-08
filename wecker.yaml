@@ -71,8 +71,15 @@ preferences:
   flash_write_interval: 5min
 
 time:
-  - platform: sntp
+  # Home Assistant's time if the API is connected; sntp otherwise, or until it is.
+  # Both set the same system clock, so whichever last gets a valid time wins.
+  - platform: homeassistant
     id: clk
+    timezone: Europe/Berlin
+    on_time_sync:
+      - script.execute: wk_show
+  - platform: sntp
+    id: clk_sntp
     timezone: Europe/Berlin
     on_time_sync:
       - script.execute: wk_show

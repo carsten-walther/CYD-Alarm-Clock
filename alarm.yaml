@@ -4,6 +4,7 @@ datetime:
     type: time
     id: wk_time_${n}
     name: "Wecker ${n} Zeit"
+    entity_category: config
     optimistic: true
     restore_value: true
     initial_value: "07:00:00"
@@ -13,6 +14,7 @@ switch:
     id: wk_on_${n}
     name: "Wecker ${n}"
     icon: mdi:alarm
+    entity_category: config
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
 
@@ -20,6 +22,7 @@ select:
   - platform: template
     id: wk_days_${n}
     name: "Wecker ${n} Tage"
+    entity_category: config
     optimistic: true
     restore_value: true
     # Order matters: the lambdas in ui.yaml use the option index.
@@ -31,6 +34,7 @@ text:
     id: wk_name_${n}
     name: "Wecker ${n} Name"
     mode: text
+    entity_category: config
     optimistic: true
     restore_value: true
     max_length: 20

@@ -82,31 +82,31 @@ globals:
   - {id: wk_options, type: int, initial_value: "-1"}     # switch states last applied
 
 switch:
-  - {platform: template, id: wk_standby_on, name: "Standby-Bilder", optimistic: true, restore_mode: RESTORE_DEFAULT_ON}
-  - {platform: template, id: wk_weather_on, name: "Wetteranzeige", optimistic: true, restore_mode: RESTORE_DEFAULT_ON}
+  - {platform: template, id: wk_standby_on, name: "Standby-Bilder", entity_category: config, optimistic: true, restore_mode: RESTORE_DEFAULT_ON}
+  - {platform: template, id: wk_weather_on, name: "Wetteranzeige", entity_category: config, optimistic: true, restore_mode: RESTORE_DEFAULT_ON}
 
 number:
-  - {platform: template, id: wk_lat, name: "Standort Breitengrad", unit_of_measurement: "°", mode: box,
+  - {platform: template, id: wk_lat, name: "Standort Breitengrad", unit_of_measurement: "°", mode: box, entity_category: config,
      min_value: -90, max_value: 90, step: 0.01, initial_value: "${latitude}", optimistic: true, restore_value: true}
-  - {platform: template, id: wk_lon, name: "Standort Längengrad", unit_of_measurement: "°", mode: box,
+  - {platform: template, id: wk_lon, name: "Standort Längengrad", unit_of_measurement: "°", mode: box, entity_category: config,
      min_value: -180, max_value: 180, step: 0.01, initial_value: "${longitude}", optimistic: true, restore_value: true}
-  - {platform: template, id: wk_standby_bright, name: "Standby Helligkeit", unit_of_measurement: "%",
+  - {platform: template, id: wk_standby_bright, name: "Standby Helligkeit", unit_of_measurement: "%", entity_category: config,
      min_value: 5, max_value: 100, step: 5, initial_value: 40, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_standby_min, name: "Standby nach", unit_of_measurement: "min",
+  - {platform: template, id: wk_standby_min, name: "Standby nach", unit_of_measurement: "min", entity_category: config,
      min_value: 1, max_value: 30, step: 1, initial_value: 3, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_slide_sec, name: "Bildwechsel", unit_of_measurement: "s",
+  - {platform: template, id: wk_slide_sec, name: "Bildwechsel", unit_of_measurement: "s", entity_category: config,
      min_value: 10, max_value: 300, step: 10, initial_value: 30, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_night_bright, name: "Nacht Helligkeit", unit_of_measurement: "%",
+  - {platform: template, id: wk_night_bright, name: "Nacht Helligkeit", unit_of_measurement: "%", entity_category: config,
      min_value: 5, max_value: 100, step: 5, initial_value: 20, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_night_from, name: "Nacht ab", unit_of_measurement: "h",
+  - {platform: template, id: wk_night_from, name: "Nacht ab", unit_of_measurement: "h", entity_category: config,
      min_value: 0, max_value: 23, step: 1, initial_value: 22, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_night_to, name: "Nacht bis", unit_of_measurement: "h",
+  - {platform: template, id: wk_night_to, name: "Nacht bis", unit_of_measurement: "h", entity_category: config,
      min_value: 0, max_value: 23, step: 1, initial_value: 6, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_snooze_min, name: "Schlummerzeit", unit_of_measurement: min,
+  - {platform: template, id: wk_snooze_min, name: "Schlummerzeit", unit_of_measurement: min, entity_category: config,
      min_value: 1, max_value: 30, step: 1, initial_value: 9, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_volume, name: "Wecklautstärke", unit_of_measurement: "%",
+  - {platform: template, id: wk_volume, name: "Wecklautstärke", unit_of_measurement: "%", entity_category: config,
      min_value: 10, max_value: 100, step: 5, initial_value: 70, optimistic: true, restore_value: true}
-  - {platform: template, id: wk_sunrise_min, name: "Sonnenaufgang", unit_of_measurement: min,
+  - {platform: template, id: wk_sunrise_min, name: "Sonnenaufgang", unit_of_measurement: min, entity_category: config,
      min_value: 0, max_value: 30, step: 5, initial_value: 15, optimistic: true, restore_value: true}
 
 button:
@@ -516,8 +516,6 @@ script:
       up: bool
     then:
       - lambda: |-
-          static const char *const NAMES[] = {"Standby-Bilder", "Standby-Helligkeit", "Standby nach", "Bildwechsel", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit"};
-          static const char *const UNITS[] = {"", " %", " min", " s", "", " min", " %", " min", " Uhr", " Uhr", " %"};
           esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), id(wk_slide_sec), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright)};
           esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
           const int i = id(wk_set_page) * 5 + row;
@@ -659,7 +657,7 @@ lvgl:
         - label: {id: wk_ic_radio, x: 260, y: 8, text: "\U000F0439", text_font: wk_f_icon, text_color: 0x8C95A8}
         - label: {id: wk_ic_wifi, x: 227, y: 8, text: "\U000F05A9", text_font: wk_f_icon, text_color: 0x3A3F4B}
         - label: {x: 293, y: 8, text: "\U000F0493", text_font: wk_f_icon, text_color: 0x8C95A8}
-        - label: {id: wk_lbl_clock, x: 0, y: 24, width: 234, text_align: CENTER, text: "--:--",
+        - label: {id: wk_lbl_clock, x: 0, y: 26, width: 234, text_align: CENTER, text: "--:--",
                   text_font: wk_f_clock, text_color: 0xF5F6FA}
         - label: {id: wk_lbl_date, x: 0, y: 164, width: 234, text_align: CENTER, text: "", text_font: wk_f18, text_color: 0xD5D9E2}
         - obj: {id: wk_divider, x: 235, y: 36, width: 1, height: 168, bg_color: 0x3A3F4B, border_width: 0, radius: 0}
@@ -820,257 +818,156 @@ lvgl:
               - script.execute: wk_leave_settings
         - obj:
             id: wk_set_row_0
-            x: 0
             y: 40
-            width: 320
-            height: 36
-            bg_opa: 0%
-            border_width: 0
-            pad_all: 0
-            scrollbar_mode: "OFF"
+            <<: &wk_set_row_base
+              x: 0
+              width: 320
+              height: 36
+              bg_opa: 0%
+              border_width: 0
+              pad_all: 0
+              scrollbar_mode: "OFF"
             widgets:
-              - label: {id: wk_set_name_0, x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}
-              - label: {id: wk_set_value_0, x: 188, y: 8, width: 70, text_align: CENTER, text: "",
-                        text_font: wk_f13, text_color: 0xF5F6FA}
+              - label: {id: wk_set_name_0, <<: &wk_set_name_base {x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}}
+              - label: {id: wk_set_value_0, <<: &wk_set_value_base {x: 188, y: 8, width: 70, text_align: CENTER, text: "", text_font: wk_f13, text_color: 0xF5F6FA}}
               - button:
                   id: wk_set_minus_0
-                  x: 140
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "-", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: &wk_set_minus_base
+                    x: 140
+                    y: 1
+                    width: 46
+                    height: 34
+                    bg_color: 0x252A36
+                    shadow_width: 0
+                    widgets:
+                      - label: {align: CENTER, text: "-", text_font: wk_f18, text_color: 0xF5F6FA}
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 0, up: false}
               - button:
                   id: wk_set_plus_0
-                  x: 264
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "+", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: &wk_set_plus_base
+                    x: 264
+                    y: 1
+                    width: 46
+                    height: 34
+                    bg_color: 0x252A36
+                    shadow_width: 0
+                    widgets:
+                      - label: {align: CENTER, text: "+", text_font: wk_f18, text_color: 0xF5F6FA}
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 0, up: true}
               - button:
                   id: wk_set_toggle_0
                   hidden: true
-                  x: 140
-                  y: 1
-                  width: 170
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
+                  <<: &wk_set_toggle_base
+                    x: 140
+                    y: 1
+                    width: 170
+                    height: 34
+                    bg_color: 0x252A36
+                    shadow_width: 0
                   widgets:
-                    - label: {id: wk_set_state_0, align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
+                    - label: {id: wk_set_state_0, <<: &wk_set_state_base {align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}}
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 0, up: true}
         - obj:
             id: wk_set_row_1
-            x: 0
             y: 79
-            width: 320
-            height: 36
-            bg_opa: 0%
-            border_width: 0
-            pad_all: 0
-            scrollbar_mode: "OFF"
+            <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_1, x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}
-              - label: {id: wk_set_value_1, x: 188, y: 8, width: 70, text_align: CENTER, text: "",
-                        text_font: wk_f13, text_color: 0xF5F6FA}
+              - label: {id: wk_set_name_1, <<: *wk_set_name_base}
+              - label: {id: wk_set_value_1, <<: *wk_set_value_base}
               - button:
                   id: wk_set_minus_1
-                  x: 140
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "-", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_minus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 1, up: false}
               - button:
                   id: wk_set_plus_1
-                  x: 264
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "+", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_plus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 1, up: true}
               - button:
                   id: wk_set_toggle_1
                   hidden: true
-                  x: 140
-                  y: 1
-                  width: 170
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
+                  <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_1, align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
+                    - label: {id: wk_set_state_1, <<: *wk_set_state_base}
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 1, up: true}
         - obj:
             id: wk_set_row_2
-            x: 0
             y: 118
-            width: 320
-            height: 36
-            bg_opa: 0%
-            border_width: 0
-            pad_all: 0
-            scrollbar_mode: "OFF"
+            <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_2, x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}
-              - label: {id: wk_set_value_2, x: 188, y: 8, width: 70, text_align: CENTER, text: "",
-                        text_font: wk_f13, text_color: 0xF5F6FA}
+              - label: {id: wk_set_name_2, <<: *wk_set_name_base}
+              - label: {id: wk_set_value_2, <<: *wk_set_value_base}
               - button:
                   id: wk_set_minus_2
-                  x: 140
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "-", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_minus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 2, up: false}
               - button:
                   id: wk_set_plus_2
-                  x: 264
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "+", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_plus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 2, up: true}
               - button:
                   id: wk_set_toggle_2
                   hidden: true
-                  x: 140
-                  y: 1
-                  width: 170
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
+                  <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_2, align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
+                    - label: {id: wk_set_state_2, <<: *wk_set_state_base}
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 2, up: true}
         - obj:
             id: wk_set_row_3
-            x: 0
             y: 157
-            width: 320
-            height: 36
-            bg_opa: 0%
-            border_width: 0
-            pad_all: 0
-            scrollbar_mode: "OFF"
+            <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_3, x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}
-              - label: {id: wk_set_value_3, x: 188, y: 8, width: 70, text_align: CENTER, text: "",
-                        text_font: wk_f13, text_color: 0xF5F6FA}
+              - label: {id: wk_set_name_3, <<: *wk_set_name_base}
+              - label: {id: wk_set_value_3, <<: *wk_set_value_base}
               - button:
                   id: wk_set_minus_3
-                  x: 140
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "-", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_minus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 3, up: false}
               - button:
                   id: wk_set_plus_3
-                  x: 264
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "+", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_plus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 3, up: true}
               - button:
                   id: wk_set_toggle_3
                   hidden: true
-                  x: 140
-                  y: 1
-                  width: 170
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
+                  <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_3, align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
+                    - label: {id: wk_set_state_3, <<: *wk_set_state_base}
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 3, up: true}
         - obj:
             id: wk_set_row_4
-            x: 0
             y: 196
-            width: 320
-            height: 36
-            bg_opa: 0%
-            border_width: 0
-            pad_all: 0
-            scrollbar_mode: "OFF"
+            <<: *wk_set_row_base
             widgets:
-              - label: {id: wk_set_name_4, x: 10, y: 8, text: "", text_font: wk_f13, text_color: 0xD5D9E2}
-              - label: {id: wk_set_value_4, x: 188, y: 8, width: 70, text_align: CENTER, text: "",
-                        text_font: wk_f13, text_color: 0xF5F6FA}
+              - label: {id: wk_set_name_4, <<: *wk_set_name_base}
+              - label: {id: wk_set_value_4, <<: *wk_set_value_base}
               - button:
                   id: wk_set_minus_4
-                  x: 140
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "-", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_minus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 4, up: false}
               - button:
                   id: wk_set_plus_4
-                  x: 264
-                  y: 1
-                  width: 46
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
-                  widgets:
-                    - label: {align: CENTER, text: "+", text_font: wk_f18, text_color: 0xF5F6FA}
+                  <<: *wk_set_plus_base
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 4, up: true}
               - button:
                   id: wk_set_toggle_4
                   hidden: true
-                  x: 140
-                  y: 1
-                  width: 170
-                  height: 34
-                  bg_color: 0x252A36
-                  shadow_width: 0
+                  <<: *wk_set_toggle_base
                   widgets:
-                    - label: {id: wk_set_state_4, align: CENTER, text: "", text_font: wk_f18, text_color: 0xF5F6FA}
+                    - label: {id: wk_set_state_4, <<: *wk_set_state_base}
                   on_click:
                     - script.execute: {id: wk_settings_change, row: 4, up: true}
 
