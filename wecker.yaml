@@ -20,6 +20,7 @@ esp32:
   framework:
     type: esp-idf
     advanced:
+      flash_chip: generic
       minimum_chip_revision: "3.1"
       sram1_as_iram: true   # about 40 kB more heap; flash once via USB
     sdkconfig_options:
