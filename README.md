@@ -80,11 +80,19 @@ Zwischen „Nacht ab“ und „Nacht bis“ (Standard 22 bis 6 Uhr) zeigt der We
 
 ## Standby
 
-![Standby](docs/imgs/03-standby.png)
+Nach 3 Minuten ohne Eingabe zeigt der Standby eine Berglandschaft, deren Himmel dem echten Sonnenstand am eingestellten Standort folgt. Unten rechts bleibt die Uhrzeit sichtbar. Ein Tippen führt zurück zur Uhr. Während Sonnenaufgang, Alarm und Schlummern gibt es keinen Standby.
 
-Tagsüber erscheinen nach 3 Minuten ohne Eingabe abstrakte Bilder, die ineinander überblenden. Unten rechts bleibt die Uhrzeit sichtbar. Ein Tippen führt zurück zur Uhr. Während Sonnenaufgang, Alarm und Schlummern gibt es keinen Standby.
+- **Sonne:** geht hinter den Bergen auf, zieht über den Himmel und geht wieder unter. Auf- und Untergang werden aus Standort und Datum berechnet. Im Winter ist der Bogen flacher, nahe am Horizont wird die Sonne orange.
+- **Mond:** zieht nachts auf demselben Weg.
+- **Himmel:** Farbverlauf von Nachtblau über Dämmerung bis Tagblau, die Berge werden nachts dunkler.
+- **Sterne:** kommen mit der Dämmerung heraus, vereinzelt funkelt einer.
+- **Vögel:** tagsüber kommt nach einer zufälligen Pause von 10 Sekunden bis 7 Minuten ein Schwarm von 1 bis 7 Vögeln vorbei. Jeder Vogel hat eigene Höhe, Geschwindigkeit und Flügelschlag.
 
-Eigene Bilder: `images/art1.png` bis `art3.png` ersetzen (160×120 Pixel).
+Die Szene steckt in `scene.h`, das Bergbild ist `images/berge.png` (320 Pixel breit, mit Transparenz).
+
+## Bildschirm drehen
+
+In den Einstellungen (Seite 3) dreht "Bildschirm drehen" Anzeige und Touch um 180 Grad, zum Beispiel wenn das USB-Kabel auf der anderen Seite sitzen soll. Die Einstellung bleibt nach einem Neustart erhalten. Die Drehung übernimmt der Display-Controller selbst, sie kostet keinen Arbeitsspeicher.
 
 ## Einstellungen
 

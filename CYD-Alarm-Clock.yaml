@@ -14,6 +14,8 @@ esphome:
   name: wecker
   friendly_name: Wecker
   min_version: 2026.11.0
+  includes:
+    - scene.h
 
 esp32:
   board: esp32dev
@@ -99,9 +101,6 @@ globals:
   - id: wk_weather_fails
     type: int
     initial_value: "0"
-  - id: wk_art
-    type: int
-    initial_value: "0"          # current standby picture
   - id: wk_set_page
     type: int
     initial_value: "0"
@@ -159,27 +158,13 @@ external_components:
 # Needed by wk_weather_apply
 json:
 
-# Standby pictures, 160x120 each, shown at double size
+# Mountain silhouette of the standby scene: 320 px wide, transparent sky
 image:
-  # Invisible 1x1 pixel. Scaling needs LVGL's RGB565A8 support, which ESPHome
-  # only compiles in when an image with transparency is used. Do not remove.
   - platform: file
-    file: images/leer.png
-    id: wk_art_dummy
+    file: images/berge.png
+    id: wk_berge
     type: RGB565
     transparency: alpha_channel
-  - platform: file
-    file: images/art1.png
-    id: wk_art_1
-    type: RGB565
-  - platform: file
-    file: images/art2.png
-    id: wk_art_2
-    type: RGB565
-  - platform: file
-    file: images/art3.png
-    id: wk_art_3
-    type: RGB565
 
 font:
   - file: "${font_digits}"
@@ -392,7 +377,7 @@ icy_info:
 switch:
   - platform: template
     id: wk_standby_on
-    name: "Standby-Bilder"
+    name: "Standby-Szene"
     entity_category: config
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
@@ -404,6 +389,13 @@ switch:
     restore_mode: RESTORE_DEFAULT_ON
     on_turn_on:
       - script.execute: wk_weather_soon
+  # Display and touch turned by 180 degrees; applied by wk_apply_options
+  - platform: template
+    id: wk_flip
+    name: "Bildschirm drehen"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
   - <<: *wk_alarm_switch
     id: wk_on_1
     name: "Wecker 1"
@@ -463,17 +455,6 @@ number:
     max_value: 30
     step: 1
     initial_value: 3
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_slide_sec
-    name: "Bildwechsel"
-    unit_of_measurement: "s"
-    entity_category: config
-    min_value: 10
-    max_value: 300
-    step: 10
-    initial_value: 30
     optimistic: true
     restore_value: true
   - platform: template
@@ -783,8 +764,6 @@ script:
           condition:
             lambda: 'return id(wk_night_view) && (id(wk_page_clock)->is_showing() || id(wk_page_standby)->is_showing());'
           then:
-            # The old screen is redrawn during the fade, so make the picture cheap
-            - lambda: 'lv_image_set_antialias(id(wk_img_bottom), false);'
             - lvgl.page.show:
                 id: wk_page_night
                 animation: FADE_IN
@@ -990,49 +969,33 @@ script:
       - delay: 5s
       - lambda: 'global_preferences->sync();'
 
-  # Cross-fades to the next picture while the standby view is visible
-  - id: wk_slideshow
-    mode: restart
+  # Moves sun, moon, stars and birds of the standby scene; force = redraw the sky right away
+  - id: wk_scene
+    parameters:
+      force: bool
     then:
       - lambda: |-
-          lv_anim_delete(id(wk_img_top), nullptr);
-          lv_obj_set_style_image_opa(id(wk_img_top), 0, 0);
-          lv_image_set_antialias(id(wk_img_bottom), true);
-      - while:
-          condition:
-            lambda: 'return id(wk_page_standby)->is_showing();'
-          then:
-            - delay: !lambda 'return (uint32_t) id(wk_slide_sec).state * 1000;'
-            - lambda: |-
-                esphome::image::Image *art[] = {id(wk_art_1), id(wk_art_2), id(wk_art_3)};
-                id(wk_art) = (id(wk_art) + 1) % 3;
-                lv_image_set_src(id(wk_img_top), art[id(wk_art)]->get_lv_image_dsc());
-                // Smoothing the scaled pictures costs too much time per frame
-                lv_image_set_antialias(id(wk_img_bottom), false);
-                lv_image_set_antialias(id(wk_img_top), false);
-                // Time based: draws as many frames as the board manages, never lags behind
-                lv_anim_t a;
-                lv_anim_init(&a);
-                lv_anim_set_var(&a, id(wk_img_top));
-                lv_anim_set_values(&a, 0, 255);
-                lv_anim_set_duration(&a, 3000);
-                lv_anim_set_exec_cb(&a, [](void *obj, int32_t opa) {
-                  lv_obj_set_style_image_opa(static_cast<lv_obj_t *>(obj), opa, 0);
-                });
-                lv_anim_start(&a);
-            - delay: 3200ms
-            - lambda: |-
-                esphome::image::Image *art[] = {id(wk_art_1), id(wk_art_2), id(wk_art_3)};
-                lv_image_set_src(id(wk_img_bottom), art[id(wk_art)]->get_lv_image_dsc());
-                lv_obj_set_style_image_opa(id(wk_img_top), 0, 0);
-                lv_image_set_antialias(id(wk_img_bottom), true);
+          auto now = id(clk).now();
+          if (!now.is_valid()) return;
+          // UTC offset in minutes, from the difference between the local and the UTC clock
+          const time_t ts = now.timestamp;
+          struct tm utc;
+          gmtime_r(&ts, &utc);
+          int tz = (now.hour * 60 + now.minute) - (utc.tm_hour * 60 + utc.tm_min);
+          if (tz > 720) tz -= 1440;
+          if (tz < -720) tz += 1440;
+          lv_obj_t *birds[] = {id(wk_bird_0)->obj, id(wk_bird_1)->obj, id(wk_bird_2)->obj, id(wk_bird_3)->obj,
+                               id(wk_bird_4)->obj, id(wk_bird_5)->obj, id(wk_bird_6)->obj};
+          scene::tick(id(wk_page_standby)->obj, id(wk_sky_layer), birds, id(wk_img_berge),
+                      id(wk_lat).state, id(wk_lon).state, now.day_of_year,
+                      now.hour * 60.0f + now.minute + now.second / 60.0f, tz, force);
 
   # Without weather the time column moves to the middle of the screen
   - id: wk_apply_options
     then:
       - lambda: |-
           const bool weather = id(wk_weather_on).state;
-          id(wk_options) = (weather ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0);
+          id(wk_options) = (weather ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0) + (id(wk_flip).state ? 4 : 0);
           lv_obj_t *column[] = {id(wk_divider), id(wk_ic_weather), id(wk_lbl_temp), id(wk_lbl_sky),
                                 id(wk_lbl_details), id(wk_lbl_ring_weather)};
           for (auto *obj : column) {
@@ -1041,16 +1004,24 @@ script:
           }
           lv_obj_set_width(id(wk_lbl_clock), weather ? 234 : 320);
           lv_obj_set_width(id(wk_lbl_date), weather ? 234 : 320);
+      # Turns display and touch by 180 degrees (done here, not in the switch: LVGL is not ready when it is restored)
+      - if:
+          condition:
+            switch.is_on: wk_flip
+          then:
+            - lvgl.display.set_rotation: 180
+          else:
+            - lvgl.display.set_rotation: 0
       - script.execute: wk_show
 
   # Settings page: fills the five rows with the entries of the current page
   - id: wk_settings_show
     then:
       - lambda: |-
-          static const char *const NAMES[] = {"Standby-Bilder", "Standby-Helligkeit", "Standby nach", "Bildwechsel", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit"};
-          static const char *const UNITS[] = {"", " %", " min", " s", "", " min", " %", " min", " Uhr", " Uhr", " %"};
-          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), id(wk_slide_sec), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright)};
-          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+          static const char *const NAMES[] = {"Standby-Szene", "Standby-Helligkeit", "Standby nach", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit", "Bildschirm drehen"};
+          static const char *const UNITS[] = {"", " %", " min", "", " min", " %", " min", " Uhr", " Uhr", " %", ""};
+          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr};
+          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_flip)};
           lv_obj_t *names[] = {id(wk_set_name_0), id(wk_set_name_1), id(wk_set_name_2), id(wk_set_name_3), id(wk_set_name_4)};
           lv_obj_t *values[] = {id(wk_set_value_0), id(wk_set_value_1), id(wk_set_value_2), id(wk_set_value_3), id(wk_set_value_4)};
           lv_obj_t *rows[] = {id(wk_set_row_0), id(wk_set_row_1), id(wk_set_row_2), id(wk_set_row_3), id(wk_set_row_4)};
@@ -1089,8 +1060,8 @@ script:
       up: bool
     then:
       - lambda: |-
-          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), id(wk_slide_sec), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright)};
-          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr};
+          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_flip)};
           const int i = id(wk_set_page) * 5 + row;
           if (i >= 11) return;
           if (sw[i] != nullptr) {
@@ -1098,7 +1069,7 @@ script:
             return;
           }
           // The two clock hours wrap around, everything else stops at its limit
-          const bool wrap = i == 8 || i == 9;
+          const bool wrap = i == 7 || i == 8;
           auto call = num[i]->make_call();
           if (up) call.number_increment(wrap);
           else call.number_decrement(wrap);
@@ -1326,17 +1297,27 @@ script:
       - lambda: 'id(radio_player)->make_call().set_volume(id(wk_prev_volume)).perform();'
 
 interval:
+  # Standby scene: twinkling stars and flying birds need a steady beat
+  - interval: 500ms
+    then:
+      - if:
+          condition:
+            lambda: 'return id(wk_page_standby)->is_showing();'
+          then:
+            - script.execute:
+                id: wk_scene
+                force: false
   - interval: 15min
     then:
       - script.execute: wk_weather_fetch
-  # Checked repeatedly, so the pictures also appear when the night ends
+  # Checked repeatedly, so the scene also appears when the night ends
   - interval: 1s
     then:
       # Also catches changes made in Home Assistant. Not done in the switches
       # themselves: they are restored before LVGL is set up.
       - if:
           condition:
-            lambda: 'return id(wk_options) != (id(wk_weather_on).state ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0);'
+            lambda: 'return id(wk_options) != (id(wk_weather_on).state ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0) + (id(wk_flip).state ? 4 : 0);'
           then:
             - script.execute: wk_apply_options
       # Back to the night view 15 s after the last touch
@@ -1377,7 +1358,9 @@ interval:
           then:
             - lvgl.page.show: wk_page_standby
             - script.execute: wk_show
-            - script.execute: wk_slideshow
+            - script.execute:
+                id: wk_scene
+                force: true
 
 lvgl:
   buffer_size: 10%    # RAM is needed for the audio stream
@@ -1599,20 +1582,81 @@ lvgl:
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
+        # Layers, back to front: sky objects (stars, sun, moon), mountains, birds, clock
+        - obj:
+            id: wk_sky_layer
+            x: 0
+            y: 0
+            width: 320
+            height: 240
+            bg_opa: 0%
+            border_width: 0
+            pad_all: 0
+            clickable: false
+            scrollbar_mode: "OFF"
         - image:
-            src: wk_art_dummy
+            id: wk_img_berge
+            src: wk_berge
+            x: 0
+            y: 105
+            clickable: false
+        # The birds are lines (two wing strokes); scene.h moves them and swaps the points
+        - line:
+            id: wk_bird_0
+            points: [{x: 0, y: 1}, {x: 6, y: 6}, {x: 12, y: 1}]
             hidden: true
-        - image:
-            id: wk_img_bottom
-            src: wk_art_1
-            align: CENTER
-            scale: 2.05
-        - image:
-            id: wk_img_top
-            src: wk_art_1
-            align: CENTER
-            scale: 2.05
-            image_opa: 0%
+            clickable: false
+            line_width: 2
+            line_color: 0x1C2530
+            line_rounded: true
+        - line:
+            id: wk_bird_1
+            points: [{x: 0, y: 1}, {x: 6, y: 6}, {x: 12, y: 1}]
+            hidden: true
+            clickable: false
+            line_width: 2
+            line_color: 0x1C2530
+            line_rounded: true
+        - line:
+            id: wk_bird_2
+            points: [{x: 0, y: 1}, {x: 6, y: 6}, {x: 12, y: 1}]
+            hidden: true
+            clickable: false
+            line_width: 2
+            line_color: 0x1C2530
+            line_rounded: true
+        - line:
+            id: wk_bird_3
+            points: [{x: 0, y: 1}, {x: 6, y: 6}, {x: 12, y: 1}]
+            hidden: true
+            clickable: false
+            line_width: 2
+            line_color: 0x1C2530
+            line_rounded: true
+        - line:
+            id: wk_bird_4
+            points: [{x: 0, y: 1}, {x: 6, y: 6}, {x: 12, y: 1}]
+            hidden: true
+            clickable: false
+            line_width: 2
+            line_color: 0x1C2530
+            line_rounded: true
+        - line:
+            id: wk_bird_5
+            points: [{x: 0, y: 1}, {x: 6, y: 6}, {x: 12, y: 1}]
+            hidden: true
+            clickable: false
+            line_width: 2
+            line_color: 0x1C2530
+            line_rounded: true
+        - line:
+            id: wk_bird_6
+            points: [{x: 0, y: 1}, {x: 6, y: 6}, {x: 12, y: 1}]
+            hidden: true
+            clickable: false
+            line_width: 2
+            line_color: 0x1C2530
+            line_rounded: true
         - obj:
             x: 236
             y: 202
