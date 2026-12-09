@@ -34,8 +34,27 @@ substitutions:
   PIN_TOUCH_CS: GPIO33
   PIN_TOUCH_IRQ: GPIO36
 
+  # I2C for the DS1307 clock module, on the extension connector of the CYD
+  PIN_I2C_SDA: GPIO21
+  PIN_I2C_SCL: GPIO22
+
   # Speaker amplifier on a DAC pin; only GPIO25 and GPIO26 can do this
   PIN_SPEAKER: GPIO26
+
+  # Light sensor (LDR) of the CYD; GPIO34 is an input-only ADC1 pin
+  PIN_LDR: GPIO34
+
+  #
+  # Ambient light
+  #
+  # Voltage of the LDR in the dark and in bright light. The display is dimmed in
+  # between; the order decides nothing, so this works for either polarity of the
+  # sensor. Read both values from the "Umgebungslicht" entity (cover the sensor
+  # for the dark value, hold a lamp to it for the bright one) and enter them here.
+  AMBIENT_DARK: "1.50"
+  AMBIENT_BRIGHT: "0.20"
+  # Smallest share of the brightness that is left in the dark (0.25 = a quarter)
+  AMBIENT_MIN: "0.25"
 
   #
   # Location
@@ -68,6 +87,12 @@ esphome:
 
   includes:
     - scene.h
+
+  # The DS1307 keeps the time while the clock is off; read it at boot, before any network time
+  on_boot:
+    priority: -100
+    then:
+      - ds1307.read_time:
 
 #
 # https://esphome.io/components/esp32
@@ -114,6 +139,9 @@ wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   power_save_mode: none   # avoids audio dropouts
+  # 0s: never restart because Wi-Fi is missing. Wi-Fi can be switched off on purpose
+  # in the settings, and the clock must keep running without it.
+  reboot_timeout: 0s
   ap:
     ssid: "${project_name}"
     password: !secret wifi_ap_password
@@ -121,12 +149,14 @@ wifi:
     - lvgl.widget.update:
         id: wk_ic_wifi
         text_color: 0x8C95A8
+    - script.execute: wk_wifi_changed
     - delay: 5s
     - script.execute: wk_weather_fetch
   on_disconnect:
     - lvgl.widget.update:
         id: wk_ic_wifi
         text_color: 0x3A3F4B
+    - script.execute: wk_wifi_changed
 
 #
 # https://esphome.io/components/captive_portal
@@ -143,6 +173,46 @@ ota:
   #
   - platform: esphome
     encryption:   # uses the api encryption key
+    # Progress bar while the firmware is written (page wk_page_ota). The update blocks the main loop,
+    # so LVGL never gets its turn to draw: every step ends with lv_refr_now() to draw the screen at once.
+    on_begin:
+      - light.turn_on:
+          id: backlight
+          brightness: 70%
+          transition_length: 0s
+      - lvgl.bar.update:
+          id: wk_ota_bar
+          value: 0
+      - lvgl.label.update:
+          id: wk_lbl_ota
+          text: "0%"
+      - lvgl.label.update:
+          id: wk_lbl_ota_hint
+          text: "Bitte nicht ausschalten"
+      - lvgl.page.show: wk_page_ota
+      - lambda: 'lv_refr_now(nullptr);'
+    on_progress:
+      - lvgl.bar.update:
+          id: wk_ota_bar
+          value: !lambda 'return (int) x;'
+      - lvgl.label.update:
+          id: wk_lbl_ota
+          text: !lambda 'return str_sprintf("%.0f%%", x);'
+      - lambda: 'lv_refr_now(nullptr);'
+    on_end:
+      - lvgl.bar.update:
+          id: wk_ota_bar
+          value: 100
+      - lvgl.label.update:
+          id: wk_lbl_ota
+          text: "100%"
+      - lvgl.label.update:
+          id: wk_lbl_ota_hint
+          text: "Fertig - Neustart ..."
+      - lambda: 'lv_refr_now(nullptr);'
+    on_error:
+      - lvgl.page.show: wk_page_clock
+      - script.execute: wk_show
 
 #
 # https://esphome.io/components/api
@@ -196,6 +266,8 @@ time:
     timezone: Europe/Berlin
     on_time_sync:
       - script.execute: wk_show
+      # Network time goes into the DS1307
+      - ds1307.write_time:
     on_time:
       - seconds: 0
         then:
@@ -213,6 +285,17 @@ time:
       - 2.pool.ntp.org
     on_time_sync:
       - script.execute: wk_show
+      - ds1307.write_time:
+
+  #
+  # https://esphome.io/components/time/ds1307
+  #
+  # Battery-backed clock module: keeps the time without power and without a network. Read once at
+  # boot (see esphome: on_boot), written whenever the network or the time page sets the time.
+  #
+  - platform: ds1307
+    id: wk_rtc
+    update_interval: never
 
 #
 # https://esphome.io/components/http_request
@@ -229,7 +312,7 @@ logger:
   # DEBUG shows the weather requests, the radio stream and the scene while the
   # clock is being tuned. WARN is enough for normal operation: it logs only
   # problems, and the logging itself costs main loop time on this board.
-  level: DEBUG
+  level: WARN
 
 #
 # https://esphome.io/components/debug
@@ -311,6 +394,22 @@ globals:
   - id: wk_prev_volume
     type: float
     initial_value: "0.5"        # radio volume during an alarm
+  # Brightness share from the ambient light, ${AMBIENT_MIN} (dark) to 1.0 (bright)
+  - id: wk_ambient
+    type: float
+    initial_value: "1.0"
+  # The share wk_show has applied last; wk_ambient_apply compares against it
+  - id: wk_ambient_used
+    type: float
+    initial_value: "1.0"
+  # WMO weather code of the last weather response, -1 = unknown; drives the weather in the standby scene
+  - id: wk_weather_code
+    type: int
+    initial_value: "-1"
+  # Weather shown by the "Wetter Test" button, -1 = the real weather
+  - id: wk_weather_test
+    type: int
+    initial_value: "-1"
 
 #
 # https://esphome.io/components/json
@@ -473,6 +572,16 @@ spi:
     miso_pin:
       number: ${PIN_SPI_MISO}
       ignore_strapping_warning: true
+
+#
+# https://esphome.io/components/i2c
+#
+# Bus of the DS1307 clock module (address 0x68)
+#
+i2c:
+  sda: ${PIN_I2C_SDA}
+  scl: ${PIN_I2C_SCL}
+  scan: false
 
 #
 # https://esphome.io/components/touchscreen/xpt2046
@@ -714,7 +823,8 @@ script:
           const bool sunrise = slot >= 0 && rise > 0 && best <= rise;
           const float p = sunrise ? 1.0f - (float) best / (rise + 1) : 0.0f;
           // While settings are open, new night values must not take effect yet
-          const bool in_settings = id(wk_page_settings)->is_showing() || id(wk_page_location)->is_showing();
+          const bool in_settings = id(wk_page_settings)->is_showing() || id(wk_page_location)->is_showing() ||
+                                 id(wk_page_time)->is_showing();
           const bool dark = night && !sunrise && !id(wk_peek) && !in_settings;
           id(wk_night_view) = dark;
           // No scene at night, during sunrise, alarm or snooze
@@ -728,6 +838,12 @@ script:
           else if (sunrise) level = night_level + (1.0f - night_level) * p;
           else if (night) level = night_level;
           else if (id(wk_standby_ok) && id(wk_page_standby)->is_showing()) level = id(wk_standby_bright).state / 100.0f;
+          // Ambient light scales the level (not while ringing or during the sunrise ramp,
+          // those must stay bright). A floor keeps the panel from going fully dark.
+          if (id(wk_auto_bright).state && !id(wk_ringing) && !sunrise) {
+            level = std::max(0.03f, level * id(wk_ambient));
+          }
+          id(wk_ambient_used) = id(wk_ambient);
           // Always fade, never jump: 2 s down, 1.5 s up. Only act on a new target,
           // so the minute tick cannot cut a running fade short.
           const float current = id(backlight).remote_values.get_brightness();
@@ -758,6 +874,160 @@ script:
                 id: wk_page_clock
                 animation: FADE_IN
                 time: 1000ms
+
+  #
+  # Ambient light: apply
+  #
+  # Redraws only when the ambient share moved noticeably, so the backlight does not
+  # keep fading on sensor noise
+  #
+  - id: wk_ambient_apply
+    then:
+      - if:
+          condition:
+            lambda: 'return id(wk_auto_bright).state && std::abs(id(wk_ambient) - id(wk_ambient_used)) > 0.05f;'
+          then:
+            - script.execute: wk_show
+
+  #
+  # Wi-Fi: state changed
+  #
+  # Refreshes the pages that show the Wi-Fi state
+  #
+  - id: wk_wifi_changed
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: 'return id(wk_page_settings)->is_showing();'
+          then:
+            - script.execute: wk_settings_show
+      - if:
+          condition:
+            lambda: 'return id(wk_page_time)->is_showing();'
+          then:
+            - script.execute: wk_time_show
+      - if:
+          condition:
+            lambda: 'return id(wk_page_radio)->is_showing();'
+          then:
+            - script.execute: wk_radio_show
+
+  #
+  # Info message
+  #
+  # Shows a short hint at the bottom of the main screen for 3 seconds
+  #
+  - id: wk_info
+    parameters:
+      text: string
+    mode: restart
+    then:
+      - lambda: |-
+          lv_label_set_text(id(wk_lbl_info), text.c_str());
+          lv_obj_set_hidden(id(wk_lbl_info), false);
+      - delay: 3s
+      - lambda: 'lv_obj_set_hidden(id(wk_lbl_info), true);'
+
+  #
+  # Time: redraw
+  #
+  # Fills the time page with the current time and date
+  #
+  - id: wk_time_show
+    then:
+      - lambda: |-
+          static const char *const MONTHS[] = {"Jan", "Feb", "Mär", "Apr", "Mai", "Jun",
+                                               "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"};
+          const time_t ts = ::time(nullptr);
+          const bool valid = ts > 1700000000;
+          // Local time with ESPHome's own time zone handling (libc localtime/mktime know no zone here)
+          ESPTime t = ESPTime::from_epoch_local(ts);
+          // No time yet (first start without network): show the build date as the starting point
+          if (!valid) {
+            struct tm built = {};
+            strptime(__DATE__ " " __TIME__, "%b %d %Y %H:%M:%S", &built);
+            t.year = built.tm_year + 1900;
+            t.month = built.tm_mon + 1;
+            t.day_of_month = built.tm_mday;
+            t.hour = built.tm_hour;
+            t.minute = built.tm_min;
+          }
+          lv_label_set_text(id(wk_tm_val_0), str_sprintf("%d Uhr", t.hour).c_str());
+          lv_label_set_text(id(wk_tm_val_1), str_sprintf("%02d min", t.minute).c_str());
+          lv_label_set_text(id(wk_tm_val_2), str_sprintf("%d.", t.day_of_month).c_str());
+          lv_label_set_text(id(wk_tm_val_3), MONTHS[t.month - 1]);
+          lv_label_set_text(id(wk_tm_val_4), str_sprintf("%d", t.year).c_str());
+          const char *hint = "Manuell einstellbar";
+          if (wifi::global_wifi_component->is_connected()) hint = "Automatisch per WLAN";
+          else if (!valid) hint = "Bitte einstellen";
+          lv_label_set_text(id(wk_lbl_tm_hint), hint);
+
+  #
+  # Time: step
+  #
+  # Steps one field of the time (0 hour, 1 minute, 2 day, 3 month, 4 year) by delta.
+  # Only without a network: with it the time comes from there and would be overwritten.
+  #
+  - id: wk_time_change
+    parameters:
+      field: int
+      delta: int
+    then:
+      - lambda: |-
+          if (wifi::global_wifi_component->is_connected()) return;
+          const time_t ts = ::time(nullptr);
+          // Local time with ESPHome's own time zone handling (libc localtime/mktime know no zone here)
+          ESPTime t = ESPTime::from_epoch_local(ts);
+          int hour = t.hour, minute = t.minute, day = t.day_of_month, month = t.month, year = t.year;
+          if (ts < 1700000000) {
+            // No time yet (first start without network): start from the build date
+            struct tm built = {};
+            strptime(__DATE__ " " __TIME__, "%b %d %Y %H:%M:%S", &built);
+            year = built.tm_year + 1900;
+            month = built.tm_mon + 1;
+            day = built.tm_mday;
+            hour = built.tm_hour;
+            minute = built.tm_min;
+          }
+          static const int MONTH_DAYS[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+          // Days in a month, with the leap year
+          auto last_day = [](int m, int y) {
+            const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+            return MONTH_DAYS[m - 1] + (m == 2 && leap ? 1 : 0);
+          };
+          // Every field wraps inside itself, so a step never changes the next larger field
+          switch (field) {
+            case 0: hour = (hour + delta + 24) % 24; break;
+            case 1: minute = (minute + delta + 60) % 60; break;
+            case 2: {
+              const int last = last_day(month, year);
+              day += delta;
+              if (day > last) day = 1;
+              if (day < 1) day = last;
+              break;
+            }
+            case 3:
+              month = (month - 1 + delta + 12) % 12 + 1;
+              if (day > last_day(month, year)) day = last_day(month, year);
+              break;
+            // 2024 to 2099
+            default: year = std::min(2099, std::max(2024, year + delta)); break;
+          }
+          if (day > last_day(month, year)) day = last_day(month, year);
+          t.year = year;
+          t.month = month;
+          t.day_of_month = day;
+          t.hour = hour;
+          t.minute = minute;
+          t.second = 0;
+          t.recalc_timestamp_local();
+          struct timeval tv = {(time_t) t.timestamp, 0};
+          settimeofday(&tv, nullptr);
+      # Keep the new time in the DS1307
+      - ds1307.write_time:
+      - script.execute: wk_time_show
+      - script.execute: wk_edited_settings
 
   #
   # Wake from the night view
@@ -1023,9 +1293,12 @@ script:
           // scene.h takes the bird widgets as a plain array
           lv_obj_t *birds[] = {id(wk_bird_0)->obj, id(wk_bird_1)->obj, id(wk_bird_2)->obj, id(wk_bird_3)->obj,
                                id(wk_bird_4)->obj, id(wk_bird_5)->obj, id(wk_bird_6)->obj};
+          // The real weather code (none while the weather display or Wi-Fi is off); the test button overrides it
+          int weather = id(wk_weather_on).state && id(wk_wifi_on).state ? id(wk_weather_code) : -1;
+          if (id(wk_weather_test) >= 0) weather = id(wk_weather_test);
           scene::tick(id(wk_page_standby)->obj, id(wk_sky_layer), birds, id(wk_mountains),
                       id(wk_lat).state, id(wk_lon).state, now.day_of_year,
-                      now.hour * 60.0f + now.minute + now.second / 60.0f, tz, force);
+                      now.hour * 60.0f + now.minute + now.second / 60.0f, tz, weather, force);
 
   #
   # Apply the switch options
@@ -1035,8 +1308,10 @@ script:
   - id: wk_apply_options
     then:
       - lambda: |-
-          const bool weather = id(wk_weather_on).state;
-          id(wk_options) = (weather ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0) + (id(wk_flip).state ? 4 : 0);
+          // No weather information while Wi-Fi is switched off
+          const bool weather = id(wk_weather_on).state && id(wk_wifi_on).state;
+          id(wk_options) = (weather ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0) + (id(wk_flip).state ? 4 : 0) +
+                           (id(wk_wifi_on).state ? 8 : 0);
           lv_obj_t *column[] = {id(wk_divider), id(wk_ic_weather), id(wk_lbl_temp), id(wk_lbl_sky),
                                 id(wk_lbl_details), id(wk_lbl_ring_weather)};
           for (auto *obj : column) {
@@ -1053,6 +1328,34 @@ script:
             - lvgl.display.set_rotation: 180
           else:
             - lvgl.display.set_rotation: 0
+      # Wi-Fi on or off, as set in the settings (also applied once after boot)
+      - if:
+          condition:
+            switch.is_on: wk_wifi_on
+          then:
+            - if:
+                condition:
+                  not:
+                    wifi.enabled:
+                then:
+                  - wifi.enable:
+          else:
+            - if:
+                condition:
+                  wifi.enabled:
+                then:
+                  - wifi.disable:
+                  - lvgl.widget.update:
+                      id: wk_ic_wifi
+                      text_color: 0x3A3F4B
+                  # The stream is gone with the network (not while the alarm tone plays)
+                  - if:
+                      condition:
+                        lambda: 'return !id(wk_ringing);'
+                      then:
+                        - script.execute: wk_radio_stop
+      - script.execute: wk_wifi_changed
+      - script.execute: wk_radio_show
       - script.execute: wk_show
 
   #
@@ -1065,12 +1368,12 @@ script:
       - lambda: |-
           // One entry per setting; the order defines the pages (five rows each). Each entry has either a
           // number (shown as - value +) or a switch (shown as one toggle button), the other one is nullptr.
-          // When settings are added, change the counts here, in wk_settings_change ("i >= 11") and in the
+          // When settings are added, change the counts here, in wk_settings_change ("i >= 13") and in the
           // page count of the "Seite" button.
-          static const char *const NAMES[] = {"Standby-Szene", "Standby-Helligkeit", "Standby nach", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit", "Bildschirm drehen"};
-          static const char *const UNITS[] = {"", " %", " min", "", " min", " %", " min", " Uhr", " Uhr", " %", ""};
-          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr};
-          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_flip)};
+          static const char *const NAMES[] = {"Standby-Szene", "Standby-Helligkeit", "Standby nach", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit", "Auto-Helligkeit", "Bildschirm drehen", "WLAN"};
+          static const char *const UNITS[] = {"", " %", " min", "", " min", " %", " min", " Uhr", " Uhr", " %", "", "", ""};
+          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr, nullptr, nullptr};
+          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_auto_bright), id(wk_flip), id(wk_wifi_on)};
           lv_obj_t *names[] = {id(wk_set_name_0), id(wk_set_name_1), id(wk_set_name_2), id(wk_set_name_3), id(wk_set_name_4)};
           lv_obj_t *values[] = {id(wk_set_value_0), id(wk_set_value_1), id(wk_set_value_2), id(wk_set_value_3), id(wk_set_value_4)};
           lv_obj_t *rows[] = {id(wk_set_row_0), id(wk_set_row_1), id(wk_set_row_2), id(wk_set_row_3), id(wk_set_row_4)};
@@ -1080,7 +1383,7 @@ script:
           lv_obj_t *states[] = {id(wk_set_state_0), id(wk_set_state_1), id(wk_set_state_2), id(wk_set_state_3), id(wk_set_state_4)};
           for (int r = 0; r < 5; r++) {
             const int i = id(wk_set_page) * 5 + r;
-            if (i >= 11) { lv_obj_set_hidden(rows[r], true); continue; }
+            if (i >= 13) { lv_obj_set_hidden(rows[r], true); continue; }
             lv_obj_set_hidden(rows[r], false);
             lv_label_set_text(names[r], NAMES[i]);
             const bool toggle = sw[i] != nullptr;
@@ -1091,16 +1394,24 @@ script:
             }
             if (toggle) {
               lv_obj_set_hidden(toggles[r], false);
-              lv_label_set_text(states[r], sw[i]->state ? "An" : "Aus");
-              lv_obj_set_style_bg_color(toggles[r], lv_color_hex(sw[i]->state ? 0x8A5A14 : 0x252A36), 0);
+              const bool online = wifi::global_wifi_component->is_connected();
+              const char *text = sw[i]->state ? "An" : "Aus";
+              uint32_t color = sw[i]->state ? 0x8A5A14 : 0x252A36;
+              // The weather needs the network: not available until Wi-Fi is on and connected
+              if (i == 3 && !online) { text = "Kein WLAN"; color = 0x1B1F28; }
+              // The Wi-Fi row itself shows whether the connection stands
+              if (i == 12 && sw[i]->state) text = online ? "An, verbunden" : "Verbinde ...";
+              lv_label_set_text(states[r], text);
+              lv_obj_set_style_bg_color(toggles[r], lv_color_hex(color), 0);
             } else {
               lv_obj_set_hidden(toggles[r], true);
               lv_label_set_text(values[r], str_sprintf("%.0f%s", num[i]->state, UNITS[i]).c_str());
             }
           }
-          // The location button sits below the single row of the last page
-          if (id(wk_set_page) == 2) lv_obj_set_hidden(id(wk_btn_location), false);
-          else lv_obj_set_hidden(id(wk_btn_location), true);
+          // The location and time buttons sit below the rows of the last page
+          const bool last_page = id(wk_set_page) == 2;
+          lv_obj_set_hidden(id(wk_btn_location), !last_page);
+          lv_obj_set_hidden(id(wk_btn_time), !last_page);
           lv_label_set_text(id(wk_set_title), str_sprintf("Einstellungen %d/3", id(wk_set_page) + 1).c_str());
 
   #
@@ -1114,11 +1425,13 @@ script:
       up: bool
     then:
       - lambda: |-
-          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr};
-          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_flip)};
+          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr, nullptr, nullptr};
+          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_auto_bright), id(wk_flip), id(wk_wifi_on)};
           const int i = id(wk_set_page) * 5 + row;
-          if (i >= 11) return;
+          if (i >= 13) return;
           if (sw[i] != nullptr) {
+            // The weather needs the network: it can only be switched while Wi-Fi is connected
+            if (i == 3 && !wifi::global_wifi_component->is_connected()) return;
             sw[i]->toggle();
             return;
           }
@@ -1186,6 +1499,7 @@ script:
             JsonObject cur = root["current"];
             if (cur.isNull()) return false;
             const int code = cur["weather_code"] | -1;
+            id(wk_weather_code) = code;
             const bool day = (cur["is_day"] | 1) == 1;
             const char *sky = "Gewitter";
             const char *icon = "\U000F0593";
@@ -1251,6 +1565,7 @@ script:
 
           lv_label_set_text(id(wk_lbl_station), entry.substr(0, entry.find('|')).c_str());
           std::string status = playing ? "Spielt" : "Gestoppt";
+          if (!playing && !wifi::global_wifi_component->is_connected()) status = "Kein WLAN";
           if (playing && id(wk_bitrate) > 0) status += str_sprintf("  ·  %d kbit/s", id(wk_bitrate));
           status += str_sprintf("  ·  Sender %d von %d", id(wk_station) + 1, count);
           lv_label_set_text(id(wk_lbl_radio_status), status.c_str());
@@ -1258,7 +1573,8 @@ script:
           lv_label_set_text(id(wk_lbl_volume), str_sprintf("%.0f%%", id(radio_player)->volume * 100.0f).c_str());
           lv_label_set_text(id(wk_lbl_sleep), id(wk_sleep_left) > 0
               ? str_sprintf("Aus in %d min", id(wk_sleep_left)).c_str() : "Schlaftimer");
-          lv_obj_set_style_text_color(id(wk_ic_radio), lv_color_hex(playing ? 0xFFB340 : 0x8C95A8), 0);
+          // Greyed out while Wi-Fi is switched off
+          lv_obj_set_style_text_color(id(wk_ic_radio), lv_color_hex(!id(wk_wifi_on).state ? 0x3A3F4B : playing ? 0xFFB340 : 0x8C95A8), 0);
 
   #
   # Radio: start
@@ -1272,7 +1588,8 @@ script:
           id(wk_station) = ((id(wk_station) % count) + count) % count;
           const std::string &entry = id(wk_stations)[id(wk_station)];
           const std::string url = entry.substr(entry.find('|') + 1);
-          if (url.empty()) return;   // no station configured
+          // No station configured, or no network to stream from
+          if (url.empty() || !wifi::global_wifi_component->is_connected()) return;
           id(wk_bitrate) = 0;
           lv_label_set_text(id(wk_lbl_radio_title), "");
           id(radio_player)->make_call().set_media_url(url).perform();
@@ -1348,6 +1665,9 @@ script:
   - id: wk_radio_sleep
     then:
       - lambda: |-
+          // The sleep timer only makes sense with a stream, and a stream needs the network
+          if (id(radio_player)->state == media_player::MEDIA_PLAYER_STATE_IDLE &&
+              !wifi::global_wifi_component->is_connected()) return;
           static const int STEPS[] = {15, 30, 45, 60, 90};
           int next = 0;
           for (int step : STEPS) {
@@ -1487,7 +1807,7 @@ interval:
       # themselves: they are restored before LVGL is set up.
       - if:
           condition:
-            lambda: 'return id(wk_options) != (id(wk_weather_on).state ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0) + (id(wk_flip).state ? 4 : 0);'
+            lambda: 'return id(wk_options) != (id(wk_weather_on).state && id(wk_wifi_on).state ? 1 : 0) + (id(wk_standby_on).state ? 2 : 0) + (id(wk_flip).state ? 4 : 0) + (id(wk_wifi_on).state ? 8 : 0);'
           then:
             - script.execute: wk_apply_options
       # Back to the night view 15 s after the last touch
@@ -1510,7 +1830,7 @@ interval:
           condition:
             lambda: |-
               return (id(wk_page_edit)->is_showing() || id(wk_page_settings)->is_showing() ||
-                      id(wk_page_location)->is_showing()) &&
+                      id(wk_page_location)->is_showing() || id(wk_page_time)->is_showing()) &&
                      lv_display_get_inactive_time(nullptr) >= 30000;
           then:
             - if:
@@ -1523,7 +1843,7 @@ interval:
       - if:
           condition:
             lambda: |-
-              return id(wk_standby_ok) && !id(wk_page_standby)->is_showing() &&
+              return id(wk_standby_ok) && !id(wk_page_standby)->is_showing() && !id(wk_page_ota)->is_showing() &&
                      lv_display_get_inactive_time(nullptr) >= (uint32_t) id(wk_standby_min).state * 60000;
           then:
             - lvgl.page.show: wk_page_standby
@@ -1943,6 +2263,54 @@ binary_sensor:
     lambda: 'return id(wk_ringing);'
 
 #
+# https://esphome.io/components/sensor/adc
+#
+sensor:
+
+  #
+  # Umgebungslicht
+  #
+  # LDR of the CYD, raw voltage for the calibration (AMBIENT_DARK / AMBIENT_BRIGHT).
+  # Averaged over about 30 s, so a passing shadow does not dim the display;
+  # wk_ambient_apply reacts only to real changes. Shown in Home Assistant under
+  # "Diagnose" of the device.
+  #
+  - platform: adc
+    id: wk_ldr
+    name: "Umgebungslicht"
+    pin: ${PIN_LDR}
+    attenuation: 12db
+    update_interval: 2s
+    accuracy_decimals: 2
+    entity_category: diagnostic
+    filters:
+      - sliding_window_moving_average:
+          window_size: 15
+          send_every: 5
+    on_value:
+      - lambda: |-
+          // 0 = dark, 1 = bright, linear between the two calibration voltages
+          const float dark = ${AMBIENT_DARK}, bright = ${AMBIENT_BRIGHT};
+          const float f = clamp((x - dark) / (bright - dark), 0.0f, 1.0f);
+          id(wk_ambient) = ${AMBIENT_MIN} + (1.0f - ${AMBIENT_MIN}) * f;
+          id(wk_ambient_pct).publish_state(f * 100.0f);
+      - script.execute: wk_ambient_apply
+
+  #
+  # Umgebungshelligkeit
+  #
+  # The same reading as a percentage (0 = dark, 100 = bright) after the calibration,
+  # for dashboards and automations. Filled by the LDR sensor above.
+  #
+  - platform: template
+    id: wk_ambient_pct
+    name: "Umgebungshelligkeit"
+    unit_of_measurement: "%"
+    icon: mdi:brightness-percent
+    state_class: measurement
+    accuracy_decimals: 0
+
+#
 # Shared shape of the 3 alarm slots' weekday choice. ${n} below is
 # written out (1/2/3), not a substitution.
 #
@@ -2029,6 +2397,26 @@ button:
           force: true
       - lambda: 'scene::flock_now();'
 
+  #
+  # Wetter Test
+  #
+  # Test of the weather animations: every press shows the next weather (clear, cloudy, overcast, fog,
+  # drizzle, rain, snow, showers, thunderstorm), then the real weather again
+  #
+  - platform: template
+    name: "Wetter Test"
+    entity_category: diagnostic
+    on_press:
+      - lambda: |-
+          static const int CODES[] = {0, 2, 3, 45, 53, 63, 73, 81, 95};
+          static int next = 0;
+          id(wk_weather_test) = next < 9 ? CODES[next] : -1;
+          next = (next + 1) % 10;
+      - lvgl.page.show: wk_page_standby
+      - script.execute:
+          id: wk_scene
+          force: true
+
 #
 # Shared shape of the 3 alarm slots' on/off switch. ESPHome ignores
 # top-level keys starting with "." - this one exists solely to carry
@@ -2069,6 +2457,22 @@ switch:
       - script.execute: wk_weather_soon
 
   #
+  # Auto-Helligkeit
+  #
+  # The light sensor scales the brightness of the settings above
+  #
+  - platform: template
+    id: wk_auto_bright
+    name: "Auto-Helligkeit"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - script.execute: wk_show
+    on_turn_off:
+      - script.execute: wk_show
+
+  #
   # Bildschirm drehen
   #
   # Display and touch turned by 180 degrees; applied by wk_apply_options
@@ -2079,6 +2483,20 @@ switch:
     entity_category: config
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
+
+  #
+  # WLAN
+  #
+  # Wi-Fi on or off, applied by wk_apply_options. Off also cuts Home Assistant, weather and
+  # radio; the clock then runs on its own time. Internal: switching it off from Home Assistant
+  # would lock the device out, so it can only be changed on the display.
+  #
+  - platform: template
+    id: wk_wifi_on
+    name: "WLAN"
+    internal: true
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
 
   #
   # Wecker 1
@@ -2250,6 +2668,19 @@ lvgl:
             text_line_space: 3
             text_font: wk_f13
             text_color: 0x8C95A8
+        # Short hint, e.g. that the radio is not available without Wi-Fi
+        - label:
+            id: wk_lbl_info
+            hidden: true
+            align: BOTTOM_MID
+            y: -14
+            text: ""
+            text_font: wk_f13
+            text_color: 0xFFB340
+            bg_color: 0x252A36
+            bg_opa: 100%
+            radius: 8
+            pad_all: 6
         # Holding anywhere ends a snooze
         - button:
             x: 0
@@ -2285,11 +2716,20 @@ lvgl:
             bg_opa: 0%
             shadow_width: 0
             on_short_click:
-              - script.execute: wk_radio_show
-              - lvgl.page.show:
-                  id: wk_page_radio
-                  animation: OVER_LEFT
-                  time: 300ms
+              # The radio needs the network
+              - if:
+                  condition:
+                    switch.is_off: wk_wifi_on
+                  then:
+                    - script.execute:
+                        id: wk_info
+                        text: "Radio nicht verfügbar: WLAN ist aus"
+                  else:
+                    - script.execute: wk_radio_show
+                    - lvgl.page.show:
+                        id: wk_page_radio
+                        animation: OVER_LEFT
+                        time: 300ms
         # Gear icon, top right: all other settings
         - button:
             x: 286
@@ -2779,8 +3219,8 @@ lvgl:
             id: wk_btn_location
             hidden: true
             x: 10
-            y: 90
-            width: 300
+            y: 164
+            width: 146
             height: 36
             pad_all: 0
             bg_color: 0x252A36
@@ -2788,12 +3228,33 @@ lvgl:
             widgets:
               - label:
                   align: CENTER
-                  text: "Standort für das Wetter"
+                  text: "Standort"
                   text_font: wk_f13
                   text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_location_show
               - lvgl.page.show: wk_page_location
+
+        # Opens the time page; only visible on the last settings page
+        - button:
+            id: wk_btn_time
+            hidden: true
+            x: 164
+            y: 164
+            width: 146
+            height: 36
+            pad_all: 0
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Uhrzeit"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+            on_click:
+              - script.execute: wk_time_show
+              - lvgl.page.show: wk_page_time
 
     #
     # Location
@@ -3150,6 +3611,220 @@ lvgl:
                   id: wk_location_change
                   lon: true
                   delta: 10
+
+    #
+    # Time
+    #
+    # Hour, minute and date with step buttons. Only adjustable without a network; with
+    # Wi-Fi the time comes from the network.
+    #
+    - id: wk_page_time
+      bg_color: 0x111319
+      pad_all: 0
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            x: 66
+            y: 10
+            text: "Uhrzeit"
+            text_font: wk_f18
+            text_color: 0xF5F6FA
+        - label:
+            id: wk_lbl_tm_hint
+            x: 140
+            y: 13
+            width: 170
+            text_align: RIGHT
+            text: ""
+            text_font: wk_f13
+            text_color: 0x8C95A8
+        - button:
+            x: 8
+            y: 3
+            width: 48
+            height: 32
+            pad_all: 0
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "\U000F0141"
+                  text_font: wk_f_icon
+                  text_color: 0xF5F6FA
+            on_click:
+              - script.execute: wk_settings_show
+              - lvgl.page.show: wk_page_settings
+        - obj:
+            y: 40
+            <<: *wk_set_row_base
+            widgets:
+              - label: {x: 10, y: 8, text: "Stunde", text_font: wk_f13, text_color: 0xD5D9E2}
+              - label:
+                  id: wk_tm_val_0
+                  <<: *wk_set_value_base
+              - button:
+                  <<: *wk_set_minus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 0
+                      delta: -1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 0
+                      delta: -1
+              - button:
+                  <<: *wk_set_plus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 0
+                      delta: 1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 0
+                      delta: 1
+        - obj:
+            y: 79
+            <<: *wk_set_row_base
+            widgets:
+              - label: {x: 10, y: 8, text: "Minute", text_font: wk_f13, text_color: 0xD5D9E2}
+              - label:
+                  id: wk_tm_val_1
+                  <<: *wk_set_value_base
+              - button:
+                  <<: *wk_set_minus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 1
+                      delta: -1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 1
+                      delta: -1
+              - button:
+                  <<: *wk_set_plus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 1
+                      delta: 1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 1
+                      delta: 1
+        - obj:
+            y: 118
+            <<: *wk_set_row_base
+            widgets:
+              - label: {x: 10, y: 8, text: "Tag", text_font: wk_f13, text_color: 0xD5D9E2}
+              - label:
+                  id: wk_tm_val_2
+                  <<: *wk_set_value_base
+              - button:
+                  <<: *wk_set_minus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 2
+                      delta: -1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 2
+                      delta: -1
+              - button:
+                  <<: *wk_set_plus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 2
+                      delta: 1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 2
+                      delta: 1
+        - obj:
+            y: 157
+            <<: *wk_set_row_base
+            widgets:
+              - label: {x: 10, y: 8, text: "Monat", text_font: wk_f13, text_color: 0xD5D9E2}
+              - label:
+                  id: wk_tm_val_3
+                  <<: *wk_set_value_base
+              - button:
+                  <<: *wk_set_minus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 3
+                      delta: -1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 3
+                      delta: -1
+              - button:
+                  <<: *wk_set_plus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 3
+                      delta: 1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 3
+                      delta: 1
+        - obj:
+            y: 196
+            <<: *wk_set_row_base
+            widgets:
+              - label: {x: 10, y: 8, text: "Jahr", text_font: wk_f13, text_color: 0xD5D9E2}
+              - label:
+                  id: wk_tm_val_4
+                  <<: *wk_set_value_base
+              - button:
+                  <<: *wk_set_minus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 4
+                      delta: -1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 4
+                      delta: -1
+              - button:
+                  <<: *wk_set_plus_base
+                  on_click:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 4
+                      delta: 1
+                  # Holding the button repeats the step
+                  on_long_press_repeat:
+                  - script.execute:
+                      id: wk_time_change
+                      field: 4
+                      delta: 1
 
     #
     # Alarm editor
@@ -3675,3 +4350,46 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_radio_sleep
+
+    #
+    # Firmware update
+    #
+    # Progress bar while a firmware update is written (see the ota section)
+    #
+    - id: wk_page_ota
+      bg_color: 0x111319
+      pad_all: 0
+      scrollbar_mode: "OFF"
+      widgets:
+        - label:
+            align: TOP_MID
+            y: 62
+            text: "Firmware-Update"
+            text_font: wk_f_big
+            text_color: 0xF5F6FA
+        - bar:
+            id: wk_ota_bar
+            x: 30
+            y: 114
+            width: 260
+            height: 20
+            min_value: 0
+            max_value: 100
+            value: 0
+            bg_color: 0x252A36
+            indicator:
+              bg_color: 0xFFB340
+        - label:
+            id: wk_lbl_ota
+            align: TOP_MID
+            y: 146
+            text: "0%"
+            text_font: wk_f_big
+            text_color: 0xFFB340
+        - label:
+            id: wk_lbl_ota_hint
+            align: TOP_MID
+            y: 192
+            text: ""
+            text_font: wk_f13
+            text_color: 0x8C95A8

@@ -1,6 +1,7 @@
 #pragma once
 // Standby scene: sky that follows the real sun, sun and moon crossing behind the mountains,
-// twinkling stars at night and the odd bird by day. Only LVGL calls, no ESPHome types.
+// twinkling stars at night and the odd bird by day. The weather (clouds, rain, snow, fog,
+// lightning) is drawn on top of it. Only LVGL calls, no ESPHome types.
 //
 // How it fits together:
 //  - The YAML creates the widgets: a page (its background is the sky gradient), a transparent
@@ -10,6 +11,9 @@
 //    runs init(), which builds the objects and registers the mountain drawing.
 //  - Slow things (sky colour, sun and moon position, mountain tint) are recomputed every 10 s in
 //    update(). Fast things (twinkling stars, flying birds) run as LVGL animations.
+//  - The weather comes in as a WMO weather code (as delivered by Open-Meteo). weather_of() turns it
+//    into a small recipe (how many clouds, drops, flakes, fog, lightning); apply_weather() builds
+//    the objects once and starts their animations, update() tints them with the time of day.
 //  - The sun position is calculated from latitude, longitude, day of year and time, so the scene
 //    always matches the real sky outside. Nothing here needs the network.
 #include <cmath>
@@ -96,6 +100,13 @@ inline uint32_t mix(uint32_t a, uint32_t b, float t) {
   return out;
 }
 
+// Takes the colour out of c: t = 0 keeps it, t = 1 gives the grey of the same brightness
+inline uint32_t desat(uint32_t c, float t) {
+  const float l = 0.30f * ((c >> 16) & 0xFF) + 0.59f * ((c >> 8) & 0xFF) + 0.11f * (c & 0xFF);
+  const uint32_t g = (uint32_t) lroundf(l);
+  return mix(c, (g << 16) | (g << 8) | g, t);
+}
+
 // Sky gradient for a sun elevation: interpolates between the two neighbouring KEYS (clamped at both ends)
 inline void sky_colors(float elev, uint32_t *top, uint32_t *bottom) {
   const int n = sizeof(KEYS) / sizeof(KEYS[0]);
@@ -126,6 +137,55 @@ static uint32_t last_update = 0, next_twinkle = 0, next_bird = 0;
 static uint32_t last_top = 0xFFFFFFFF, last_bottom = 0xFFFFFFFF;
 // Latest sun elevation; decides whether birds may fly
 static float sun_elev = -30.0f;
+
+// ---------------------------------------------------------------------------------------------
+// Weather
+// ---------------------------------------------------------------------------------------------
+static const int MAX_CLOUDS = 5;
+static const int MAX_DROPS = 32;   // rain drops or snow flakes share one pool
+
+// What a weather code looks like
+struct Weather {
+  int clouds;    // number of clouds, 0..MAX_CLOUDS
+  float cover;   // 0..1, how closed the sky is: dims sun, moon and stars and greys the sky
+  float dark;    // 0..1, how dark the clouds are
+  int rain;      // number of rain drops
+  int snow;      // number of snow flakes
+  bool storm;    // lightning
+  bool fog;
+};
+
+// WMO weather code -> recipe. -1 (no weather known, or the weather display is off) shows a clear sky.
+inline Weather weather_of(int code) {
+  if (code <= 0) return {0, 0.0f, 0.0f, 0, 0, false, false};            // clear
+  if (code <= 2) return {3, 0.35f, 0.0f, 0, 0, false, false};           // partly cloudy
+  if (code == 3) return {5, 0.75f, 0.5f, 0, 0, false, false};           // overcast
+  if (code <= 48) return {0, 0.55f, 0.2f, 0, 0, false, true};           // fog
+  if (code <= 57) return {5, 0.80f, 0.6f, 14, 0, false, false};         // drizzle
+  if (code <= 67) return {5, 0.90f, 0.75f, 26, 0, false, false};        // rain
+  if (code <= 77) return {5, 0.85f, 0.45f, 0, 24, false, false};        // snow
+  if (code <= 82) return {5, 0.90f, 0.8f, 32, 0, false, false};         // showers
+  if (code <= 86) return {5, 0.85f, 0.5f, 0, 32, false, false};         // snow showers
+  return {5, 1.0f, 0.95f, 32, 0, true, false};                          // thunderstorm
+}
+
+static Weather wx = {0, 0.0f, 0.0f, 0, 0, false, false};
+static int wx_code = -2;               // code applied last; -2 = nothing applied yet
+static float sky_dark = 0.0f;          // 0 = day, 1 = night; set by update()
+static lv_obj_t *cloud_box[MAX_CLOUDS], *cloud_part[MAX_CLOUDS][3];
+static const int FOG_LAYERS = 6;   // two drifting banks of three stacked layers each
+static lv_obj_t *drop[MAX_DROPS], *fog_band[FOG_LAYERS], *flash;
+static bool clouds_made = false, drops_made = false, fog_made = false;
+static int drop_x[MAX_DROPS];
+// Width, row and crossing time (ms) of each cloud
+struct CloudRun {
+  int w, y;
+  uint32_t dur;
+};
+static CloudRun cloud_run[MAX_CLOUDS];
+static uint32_t next_flash = 0;
+// Last colours applied to clouds, fog and drops, so styles are only touched on a change
+static uint32_t cc_cloud = 0xFFFFFFFF, cc_fog = 0xFFFFFFFF, cc_rain = 0xFFFFFFFF, cc_snow = 0xFFFFFFFF;
 
 // ---------------------------------------------------------------------------------------------
 // Mountains: three ridges drawn as shapes, so they can be tinted freely. Back to front.
@@ -234,6 +294,11 @@ inline lv_obj_t *disc(lv_obj_t *parent, int d, uint32_t color, int opa) {
 inline void init(lv_obj_t *sky_layer, lv_obj_t *const *birds, lv_obj_t *mountains) {
   // From now on LVGL asks mountains_draw() to paint this object
   lv_obj_add_event_cb(mountains, mountains_draw, LV_EVENT_DRAW_MAIN, nullptr);
+  // Clouds, rain, fog and birds move partly outside the screen. That would make the page scrollable,
+  // and a swipe on the standby scene would drag it around, so scrolling is switched off.
+  lv_obj_set_scrollable(lv_obj_get_parent(mountains), false);
+  lv_obj_set_scrollable(sky_layer, false);
+  lv_obj_set_scrollable(mountains, false);
   // lv_rand() starts from the same seed after every boot; the idle time before the first standby varies
   lv_rand_set_seed(lv_tick_get() * 2654435761u);
   for (int i = 0; i < BIRDS; i++) bird[i] = birds[i];
@@ -348,6 +413,270 @@ inline void flock_now() {
   if (ready) fly();
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Weather objects and animations
+// ---------------------------------------------------------------------------------------------
+// True while the object's page is on screen; the animations skip their work otherwise
+inline bool on_screen(lv_obj_t *obj) { return lv_obj_get_screen(obj) == lv_screen_active(); }
+
+// A plain box that ignores touch and scrolling (cloud part, rain drop, fog band, flash)
+inline lv_obj_t *box(lv_obj_t *parent, int w, int h, int radius) {
+  lv_obj_t *o = lv_obj_create(parent);
+  lv_obj_remove_style_all(o);
+  lv_obj_set_clickable(o, false);
+  lv_obj_set_scrollable(o, false);
+  lv_obj_set_size(o, w, h);
+  lv_obj_set_style_radius(o, radius, 0);
+  lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+  return o;
+}
+
+// Puts an object just above the mountains: in front of them, behind the birds and the clock chip
+inline void above_mountains(lv_obj_t *obj, lv_obj_t *mountains) {
+  lv_obj_move_to_index(obj, lv_obj_get_index(mountains) + 1);
+}
+
+// --- Clouds: three overlapping rounded shapes (a flat body and two puffs), drifting to the right ---
+inline void make_clouds(lv_obj_t *sky_layer) {
+  for (int i = 0; i < MAX_CLOUDS; i++) {
+    cloud_box[i] = box(sky_layer, 10, 10, 0);
+    lv_obj_set_style_bg_opa(cloud_box[i], LV_OPA_TRANSP, 0);
+    for (int p = 0; p < 3; p++) cloud_part[i][p] = box(cloud_box[i], 10, 10, LV_RADIUS_CIRCLE);
+    lv_obj_set_hidden(cloud_box[i], true);
+  }
+  clouds_made = true;
+}
+
+// Sizes the parts of cloud i from its width
+inline void cloud_layout(int i) {
+  const int w = cloud_run[i].w, h = w * 36 / 100;
+  lv_obj_set_size(cloud_box[i], w, h);
+  lv_obj_set_y(cloud_box[i], cloud_run[i].y);
+  lv_obj_set_pos(cloud_part[i][0], 0, h * 45 / 100);
+  lv_obj_set_size(cloud_part[i][0], w, h - h * 45 / 100);
+  lv_obj_set_pos(cloud_part[i][1], w * 18 / 100, h * 12 / 100);
+  lv_obj_set_size(cloud_part[i][1], h * 80 / 100, h * 80 / 100);
+  lv_obj_set_pos(cloud_part[i][2], w * 42 / 100, 0);
+  lv_obj_set_size(cloud_part[i][2], h, h);
+}
+
+inline void cloud_cb(void *var, int32_t v) {
+  lv_obj_t *o = static_cast<lv_obj_t *>(var);
+  if (on_screen(o)) lv_obj_set_x(o, v);
+}
+
+inline void cloud_start(int i, bool first);
+
+// A cloud that has left on the right comes back on the left
+inline void cloud_done(lv_anim_t *a) {
+  for (int i = 0; i < MAX_CLOUDS; i++) {
+    if (cloud_box[i] == a->var) {
+      cloud_start(i, false);
+      return;
+    }
+  }
+}
+
+// Starts the drift of cloud i. At first the clouds are spread over the sky; later each one enters at the left.
+inline void cloud_start(int i, bool first) {
+  const int w = cloud_run[i].w, end = 324;
+  int from = -w;
+  uint32_t dur = cloud_run[i].dur;
+  if (first) {
+    from = (int) lv_rand(-w, 300);
+    dur = dur * (uint32_t) (end - from) / (uint32_t) (end + w);
+  }
+  lv_obj_set_x(cloud_box[i], from);
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, cloud_box[i]);
+  lv_anim_set_values(&a, from, end);
+  lv_anim_set_duration(&a, dur);
+  lv_anim_set_exec_cb(&a, cloud_cb);
+  lv_anim_set_completed_cb(&a, cloud_done);
+  lv_anim_start(&a);
+}
+
+// --- Rain and snow: one pool of small boxes, restyled as drops or flakes ---
+// v runs 0 -> 252 (screen height plus margin). Rain falls slanted, snow sways while it sinks.
+inline void drop_cb(void *var, int32_t v) {
+  lv_obj_t *o = static_cast<lv_obj_t *>(var);
+  if (!on_screen(o)) return;
+  for (int i = 0; i < MAX_DROPS; i++) {
+    if (drop[i] != var) continue;
+    if (wx.snow > 0) lv_obj_set_pos(o, drop_x[i] + (int) lroundf(7.0f * sinf(v / 24.0f + i)), v - 8);
+    else lv_obj_set_pos(o, drop_x[i] + v / 5, v - 12);
+    return;
+  }
+}
+
+// --- Fog: two banks in front of the mountains, drifting slowly back and forth. Each bank is three stacked,
+// translucent layers of different height, which fades the edges softly. ---
+inline void fog_cb(void *var, int32_t v) {
+  lv_obj_t *o = static_cast<lv_obj_t *>(var);
+  if (on_screen(o)) lv_obj_set_x(o, v);
+}
+
+// --- Lightning: a white flash over the whole scene; t runs 0 -> 700 ms, two flashes, the second weaker ---
+inline void flash_cb(void *var, int32_t t) {
+  float a = 0.0f;
+  if (t < 70) a = 190.0f * t / 70.0f;
+  else if (t < 290) a = 190.0f * (290 - t) / 220.0f;
+  else if (t >= 330 && t < 400) a = 120.0f * (t - 330) / 70.0f;
+  else if (t >= 400 && t < 620) a = 120.0f * (620 - t) / 220.0f;
+  lv_obj_set_style_bg_opa(static_cast<lv_obj_t *>(var), (lv_opa_t) lroundf(a), 0);
+}
+
+inline void lightning() {
+  if (flash == nullptr) return;
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, flash);
+  lv_anim_set_values(&a, 0, 700);
+  lv_anim_set_duration(&a, 700);
+  lv_anim_set_exec_cb(&a, flash_cb);
+  lv_anim_start(&a);
+}
+
+// Colours of the weather objects for the current time of day. Only touches a style when the colour changed.
+inline void tint() {
+  const uint32_t cloud = mix(mix(0xF2F5F9, 0x8A93A1, wx.dark), 0x1E2636, sky_dark * 0.85f);
+  if (clouds_made && cloud != cc_cloud) {
+    for (int i = 0; i < MAX_CLOUDS; i++)
+      for (int p = 0; p < 3; p++) lv_obj_set_style_bg_color(cloud_part[i][p], lv_color_hex(cloud), 0);
+    cc_cloud = cloud;
+  }
+  const uint32_t fog = mix(0xD5DBE2, 0x3A4457, sky_dark);
+  if (fog_made && fog != cc_fog) {
+    for (int b = 0; b < FOG_LAYERS; b++) lv_obj_set_style_bg_color(fog_band[b], lv_color_hex(fog), 0);
+    cc_fog = fog;
+  }
+  const uint32_t rain = mix(0xB9CDE8, 0x56688A, sky_dark), snow = mix(0xFFFFFF, 0x8F9BB5, sky_dark);
+  const uint32_t drop_col = wx.snow > 0 ? snow : rain;
+  if (drops_made && (wx.snow > 0 ? drop_col != cc_snow : drop_col != cc_rain)) {
+    for (int i = 0; i < MAX_DROPS; i++) lv_obj_set_style_bg_color(drop[i], lv_color_hex(drop_col), 0);
+    if (wx.snow > 0) cc_snow = drop_col;
+    else cc_rain = drop_col;
+  }
+}
+
+// Builds and starts what the weather code asks for, and stops everything else. Called when the code changes.
+inline void apply_weather(int code, lv_obj_t *sky_layer, lv_obj_t *mountains) {
+  lv_obj_t *page = lv_obj_get_parent(mountains);
+  wx = weather_of(code);
+  wx_code = code;
+  // Force new colours, the kind of weather may have changed
+  cc_cloud = cc_fog = cc_rain = cc_snow = 0xFFFFFFFF;
+
+  // Clouds: width and row of each, in drawing order
+  static const int WIDTH[MAX_CLOUDS] = {104, 76, 96, 68, 120};
+  static const int ROW[MAX_CLOUDS] = {16, 40, 60, 28, 72};
+  if (wx.clouds > 0 && !clouds_made) make_clouds(sky_layer);
+  if (clouds_made) {
+    for (int i = 0; i < MAX_CLOUDS; i++) {
+      lv_anim_delete(cloud_box[i], nullptr);
+      if (i < wx.clouds) {
+        cloud_run[i] = {WIDTH[i], ROW[i], lv_rand(70000, 130000)};
+        cloud_layout(i);
+        lv_obj_set_hidden(cloud_box[i], false);
+        cloud_start(i, true);
+      } else {
+        lv_obj_set_hidden(cloud_box[i], true);
+      }
+    }
+  }
+
+  // Rain or snow
+  const int count = wx.rain + wx.snow;
+  if (count > 0 && !drops_made) {
+    for (int i = 0; i < MAX_DROPS; i++) {
+      drop[i] = box(page, 1, 8, 0);
+      above_mountains(drop[i], mountains);
+      lv_obj_set_hidden(drop[i], true);
+    }
+    drops_made = true;
+  }
+  if (drops_made) {
+    for (int i = 0; i < MAX_DROPS; i++) {
+      lv_anim_delete(drop[i], nullptr);
+      if (i >= count) {
+        lv_obj_set_hidden(drop[i], true);
+        continue;
+      }
+      uint32_t dur;
+      if (wx.snow > 0) {
+        const int d = i % 3 == 0 ? 3 : 2;
+        lv_obj_set_size(drop[i], d, d);
+        lv_obj_set_style_radius(drop[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(drop[i], 230, 0);
+        drop_x[i] = (int) lv_rand(4, 312);
+        dur = lv_rand(5000, 9000);
+      } else {
+        lv_obj_set_size(drop[i], 1, wx.rain > 20 ? 10 : 7);
+        lv_obj_set_style_radius(drop[i], 0, 0);
+        lv_obj_set_style_bg_opa(drop[i], 170, 0);
+        drop_x[i] = (int) lv_rand(0, 360) - 50;
+        dur = wx.rain > 20 ? lv_rand(380, 560) : lv_rand(520, 760);
+      }
+      lv_obj_set_pos(drop[i], drop_x[i], -20);
+      lv_obj_set_hidden(drop[i], false);
+      lv_anim_t a;
+      lv_anim_init(&a);
+      lv_anim_set_var(&a, drop[i]);
+      lv_anim_set_values(&a, 0, 252);
+      lv_anim_set_duration(&a, dur);
+      lv_anim_set_delay(&a, lv_rand(0, dur));
+      lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+      lv_anim_set_exec_cb(&a, drop_cb);
+      lv_anim_start(&a);
+    }
+  }
+
+  // Fog
+  if (wx.fog && !fog_made) {
+    // Centre row and layer heights of the two banks
+    static const int CENTER[2] = {135, 188};
+    static const int HEIGHT[3] = {96, 68, 40};
+    for (int b = 0; b < FOG_LAYERS; b++) {
+      const int bank = b / 3, h = HEIGHT[b % 3] - bank * 8;
+      fog_band[b] = box(page, 480, h, h / 2);
+      lv_obj_set_pos(fog_band[b], bank == 0 ? -80 : -40, CENTER[bank] - h / 2);
+      lv_obj_set_style_bg_opa(fog_band[b], 28, 0);
+      above_mountains(fog_band[b], mountains);
+    }
+    fog_made = true;
+  }
+  if (fog_made) {
+    for (int b = 0; b < FOG_LAYERS; b++) {
+      const int bank = b / 3;
+      lv_anim_delete(fog_band[b], nullptr);
+      lv_obj_set_hidden(fog_band[b], !wx.fog);
+      if (!wx.fog) continue;
+      lv_anim_t a;
+      lv_anim_init(&a);
+      lv_anim_set_var(&a, fog_band[b]);
+      lv_anim_set_values(&a, bank == 0 ? -80 : -40, bank == 0 ? 0 : -90);
+      lv_anim_set_duration(&a, bank == 0 ? 17000 : 23000);
+      lv_anim_set_playback_duration(&a, bank == 0 ? 17000 : 23000);
+      lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+      lv_anim_set_exec_cb(&a, fog_cb);
+      lv_anim_start(&a);
+    }
+  }
+
+  // Lightning
+  if (wx.storm && flash == nullptr) {
+    flash = box(page, 320, 240, 0);
+    lv_obj_set_pos(flash, 0, 0);
+    lv_obj_set_style_bg_color(flash, lv_color_hex(0xE6EEFF), 0);
+    lv_obj_set_style_bg_opa(flash, LV_OPA_TRANSP, 0);
+    above_mountains(flash, mountains);
+  }
+  next_flash = lv_tick_get() + lv_rand(3000, 8000);
+  tint();
+}
+
 // Path of sun or moon: from the left edge up and over to the right edge, behind the mountains at both ends
 inline void place(lv_obj_t *obj, int d, float f, float height) {
   const float x = -12.0f + f * 344.0f;
@@ -364,6 +693,11 @@ inline void update(lv_obj_t *page, lv_obj_t *mountains, float lat, float lon, in
   // Sky
   uint32_t top = KEYS[0].top, bottom = KEYS[0].bottom;
   sky_colors(s.elev, &top, &bottom);
+  // A closed sky takes the colour out of the sky and, with dark clouds, some of the light
+  if (wx.cover > 0.0f) {
+    top = mix(desat(top, 0.6f * wx.cover), 0x10141C, 0.3f * wx.dark);
+    bottom = mix(desat(bottom, 0.6f * wx.cover), 0x10141C, 0.3f * wx.dark);
+  }
   if (top != last_top || bottom != last_bottom) {
     lv_obj_set_style_bg_color(page, lv_color_hex(top), 0);
     lv_obj_set_style_bg_grad_color(page, lv_color_hex(bottom), 0);
@@ -376,13 +710,16 @@ inline void update(lv_obj_t *page, lv_obj_t *mountains, float lat, float lon, in
   // Mountains: blue-grey by day, deep blue at night. Around sunrise and sunset the sky colour at
   // the horizon bleeds into the ridges, the far ones most (aerial perspective).
   const float dark = fminf(fmaxf((6.0f - s.elev) / 18.0f, 0.0f), 1.0f);
+  sky_dark = dark;
   const float twilight = fminf(fmaxf(1.0f - fabsf(s.elev - 2.0f) / 12.0f, 0.0f), 1.0f);
   static const uint32_t DAY[3] = {0x44596C, 0x2D3C46, 0x192129};
   static const uint32_t NIGHT[3] = {0x1B2438, 0x121A29, 0x090D18};
   static const float HAZE[3] = {0.40f, 0.22f, 0.08f};
   bool changed = false;
   for (int k = 0; k < 3; k++) {
-    const uint32_t c = mix(mix(DAY[k], NIGHT[k], dark), bottom, HAZE[k] * twilight);
+    // Fog and rain wash the ridges out as well, the far ones most
+    const float wet = wx.fog ? 1.0f : 0.5f * wx.cover;
+    const uint32_t c = mix(mix(DAY[k], NIGHT[k], dark), bottom, fminf(0.9f, HAZE[k] * (twilight + 2.0f * wet)));
     if (c != mt_col[k]) {
       mt_col[k] = c;
       changed = true;
@@ -391,7 +728,7 @@ inline void update(lv_obj_t *page, lv_obj_t *mountains, float lat, float lon, in
   if (changed) lv_obj_invalidate(mountains);
 
   // Stars come out with the dusk
-  star_level = fminf(fmaxf((-s.elev - 3.0f) / 9.0f, 0.0f), 1.0f);
+  star_level = fminf(fmaxf((-s.elev - 3.0f) / 9.0f, 0.0f), 1.0f) * (1.0f - 0.9f * wx.cover);
   for (int i = 0; i < STARS; i++) apply_star(i);
 
   // Sun by day, moon by night
@@ -408,8 +745,12 @@ inline void update(lv_obj_t *page, lv_obj_t *mountains, float lat, float lon, in
     const float warm = fminf(fmaxf(s.elev / 14.0f, 0.0f), 1.0f);
     lv_obj_set_style_bg_color(sun, lv_color_hex(mix(0xFF8A3D, 0xFFD97F, warm)), 0);
     lv_obj_set_style_bg_color(glow, lv_color_hex(mix(0xFF7A30, 0xFFC878, warm)), 0);
-    lv_obj_set_hidden(sun, false);
-    lv_obj_set_hidden(glow, false);
+    // Behind a closed sky the sun is gone
+    const bool shown = wx.cover < 0.85f;
+    lv_obj_set_style_bg_opa(sun, (lv_opa_t) lroundf(255.0f * (1.0f - 0.9f * wx.cover)), 0);
+    lv_obj_set_style_bg_opa(glow, (lv_opa_t) lroundf(28.0f * (1.0f - wx.cover)), 0);
+    lv_obj_set_hidden(sun, !shown);
+    lv_obj_set_hidden(glow, !shown);
     lv_obj_set_hidden(moon, true);
   } else {
     // The moon takes the same path over the night, from sunset to the next sunrise
@@ -419,15 +760,18 @@ inline void update(lv_obj_t *page, lv_obj_t *mountains, float lat, float lon, in
     const float f = fminf(fmaxf(since / night_len, 0.0f), 1.0f);
     // Fixed arc height for the moon
     place(moon, MOON_D, f, 0.85f);
-    lv_obj_set_hidden(moon, false);
+    lv_obj_set_hidden(moon, wx.cover >= 0.75f);
     lv_obj_set_hidden(sun, true);
     lv_obj_set_hidden(glow, true);
   }
+  // Weather objects follow the time of day
+  tint();
 }
 
 // Called twice a second while the standby page is showing
+// weather is the WMO weather code, -1 if unknown (the scene then shows a clear sky).
 inline void tick(lv_obj_t *page, lv_obj_t *sky_layer, lv_obj_t *const *birds, lv_obj_t *mountains, float lat,
-                 float lon, int doy, float minute, int tz_min, bool force) {
+                 float lon, int doy, float minute, int tz_min, int weather, bool force) {
   // First call after boot: create the objects
   if (!ready) {
     init(sky_layer, birds, mountains);
@@ -436,12 +780,18 @@ inline void tick(lv_obj_t *page, lv_obj_t *sky_layer, lv_obj_t *const *birds, lv
 #ifdef USE_HOST
   // Desktop simulation: SCENE_MIN=<minute of the day> freezes the time, SCENE_BIRD=1 sends a bird at once
   if (const char *e = getenv("SCENE_MIN")) minute = (float) atof(e);
+  if (const char *e = getenv("SCENE_WX")) weather = atoi(e);
   static bool bird_sent = false;
   if (!bird_sent && getenv("SCENE_BIRD")) {
     bird_sent = true;
     fly();
   }
 #endif
+  // A new weather code rebuilds the weather objects and refreshes the sky right away
+  if (weather != wx_code) {
+    apply_weather(weather, sky_layer, mountains);
+    force = true;
+  }
   // Slow part: on request and every 10 s
   const uint32_t now = lv_tick_get();
   if (force || now - last_update >= 10000) {
@@ -453,8 +803,13 @@ inline void tick(lv_obj_t *page, lv_obj_t *sky_layer, lv_obj_t *const *birds, lv
     twinkle();
     next_twinkle = now + lv_rand(500, 1600);
   }
-  // By day a flock appears after a random pause of 10 seconds to 7 minutes
-  if (sun_elev > 1.0f) {
+  // Lightning every 5 to 18 s in a thunderstorm
+  if (wx.storm && now >= next_flash) {
+    lightning();
+    next_flash = now + lv_rand(5000, 18000);
+  }
+  // By day a flock appears after a random pause of 10 seconds to 7 minutes; none in rain, snow, fog or storm
+  if (sun_elev > 1.0f && wx.rain == 0 && wx.snow == 0 && !wx.fog && !wx.storm) {
     if (next_bird == 0) next_bird = now + lv_rand(10000, 420000);
     if (now >= next_bird) {
       fly();
