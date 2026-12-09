@@ -1,22 +1,77 @@
-# Alarm clock for the Sunton ESP32-2432S024R (CYD 2.4"), landscape.
+# ═══════════════════════════════════════════════════════════
+#  CYD Alarm Clock
+#  Home Assistant
+# ═══════════════════════════════════════════════════════════
+
+# Alarm clock with internet radio for the Sunton ESP32-2432S024R (CYD 2.4"), landscape.
 # This is the file to build: esphome run CYD-Alarm-Clock.yaml
+# The standby scene (sky, sun, moon, mountains, birds) lives in scene.h.
+# Entity ids start with wk_ ("wecker") so they cannot clash with anything else.
 
 substitutions:
+
+  project_name: cyd-alarm-clock
+  author_name: carsten-walther
+  friendly_name: Wecker
+  comment: Wecker mit Internetradio, Wetter und Standby-Szene
+  version: 2026.12.09
+
+  #
+  # GPIOs
+  #
+  PIN_BACKLIGHT: GPIO27
+  PIN_LED_RED: GPIO4
+  PIN_LED_GREEN: GPIO17
+  PIN_LED_BLUE: GPIO16
+
+  PIN_SPI_CLK: GPIO14
+  PIN_SPI_MOSI: GPIO13
+  PIN_SPI_MISO: GPIO12
+
+  PIN_DISPLAY_CS: GPIO15
+  PIN_DISPLAY_DC: GPIO2
+
+  PIN_TOUCH_CS: GPIO33
+  PIN_TOUCH_IRQ: GPIO36
+
+  # Speaker amplifier on a DAC pin; only GPIO25 and GPIO26 can do this
+  PIN_SPEAKER: GPIO26
+
+  #
+  # Location
+  #
   # Location on first boot; later changed on the device or in Home Assistant
-  latitude: "51.05"
-  longitude: "13.74"
+  latitude: "51.3"
+  longitude: "12.4"
+
+  #
+  # Fonts
+  #
+  # Characters the text fonts may use; every glyph costs flash
   glyphs: " !%()+,-./0123456789:<>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß°·#$&'*;=@_|éèêëáàâíìîóòôúùûçñÉÈÁÀ–’…"
   font_text: "gfonts://Barlow@500"
   font_digits: "gfonts://Barlow Condensed@600"
   font_icons: "https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf"
 
+#
+# https://esphome.io/components/esphome
+#
 esphome:
-  name: wecker
-  friendly_name: Wecker
+  name: "${project_name}"
+  friendly_name: "${friendly_name}"
+  comment: "${comment}"
   min_version: 2026.11.0
+
+  project:
+    name: "${author_name}.${project_name}"
+    version: "${version}"
+
   includes:
     - scene.h
 
+#
+# https://esphome.io/components/esp32
+#
 esp32:
   board: esp32dev
   flash_mode: qio          # faster flash access speeds up drawing
@@ -41,24 +96,26 @@ esp32:
       # Frees the TLS buffers between records (no PSRAM on this board)
       CONFIG_MBEDTLS_DYNAMIC_BUFFER: "y"
 
-logger:
-  level: INFO
+#
+# https://esphome.io/components/external_components
+#
+# Local components: the DAC speaker for the CYD and the ICY metadata reader of the radio
+#
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [dac_speaker, icy_info]
 
-api:
-  encryption:
-    key: !secret api_encryption_key
-  reboot_timeout: 0s
-
-ota:
-  - platform: esphome
-    encryption:   # uses the api encryption key
-
+#
+# https://esphome.io/components/wifi
+#
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   power_save_mode: none   # avoids audio dropouts
   ap:
-    ssid: wecker
+    ssid: "${project_name}"
     password: !secret wifi_ap_password
   on_connect:
     - lvgl.widget.update:
@@ -71,14 +128,69 @@ wifi:
         id: wk_ic_wifi
         text_color: 0x3A3F4B
 
+#
+# https://esphome.io/components/captive_portal
+#
 captive_portal:
 
-preferences:
-  flash_write_interval: 5min
+#
+# https://esphome.io/components/ota
+#
+ota:
 
+  #
+  # https://esphome.io/components/ota/esphome
+  #
+  - platform: esphome
+    encryption:   # uses the api encryption key
+
+#
+# https://esphome.io/components/api
+#
+api:
+  # Enable transport encryption of the API layer.
+  encryption:
+    # The pre-shared key for the encryption.
+    key: !secret api_encryption_key
+  # 0s disables the automatic reboot when Home Assistant is unreachable: this
+  # device regulates on its own and must not restart just because HA is down
+  reboot_timeout: 0s
+
+#
+# https://esphome.io/components/web_server
+#
+web_server:
+  port: 80
+  version: 3
+  local: True
+  # No firmware upload through the web UI: its /update endpoint is plaintext and
+  # would bypass the encrypted ota platform above. Updates go through ota: esphome.
+  ota: false
+  # Every other channel into this device is authenticated - api has an
+  # encryption key, ota an encryption key, the fallback AP a password. Without
+  # this block the web UI would be the one open door, and it is not read-only:
+  # it can press the alarm buttons, rewrite every setting, the radio stations
+  # and the location, and restart the device.
+  #
+  # type: digest is set explicitly rather than left to the default. ESPHome
+  # currently defaults to basic, which puts the password on the wire in an
+  # easily reversible form, and warns at validation time that the default flips
+  # to digest in 2027.1.0. Naming it now is both safer and immune to that change.
+  auth:
+    type: digest
+    username: !secret web_username
+    password: !secret web_password
+
+#
+# https://esphome.io/components/time
+#
 time:
   # Home Assistant's time if the API is connected; sntp otherwise, or until it is.
   # Both set the same system clock, so whichever last gets a valid time wins.
+
+  #
+  # https://esphome.io/components/time/homeassistant
+  #
   - platform: homeassistant
     id: clk
     timezone: Europe/Berlin
@@ -88,19 +200,66 @@ time:
       - seconds: 0
         then:
           - script.execute: wk_minute
+  
+  #
+  # https://esphome.io/components/time/sntp
+  #
   - platform: sntp
     id: clk_sntp
     timezone: Europe/Berlin
+    servers:
+      - 0.pool.ntp.org
+      - 1.pool.ntp.org
+      - 2.pool.ntp.org
     on_time_sync:
       - script.execute: wk_show
 
+#
+# https://esphome.io/components/http_request
+#
+# Short timeout: a blocking request freezes the display while it waits
+#
 http_request:
   timeout: 5s
 
+#
+# https://esphome.io/components/logger
+#
+logger:
+  # DEBUG shows the weather requests, the radio stream and the scene while the
+  # clock is being tuned. WARN is enough for normal operation: it logs only
+  # problems, and the logging itself costs main loop time on this board.
+  level: DEBUG
+
+#
+# https://esphome.io/components/debug
+#
+# Only the component itself, no sensors yet. The debug platforms of sensor and
+# text_sensor (reset reason, heap, loop time) need it. update_interval is long on
+# purpose: the reason for the last restart cannot change while running, and the
+# audio stream is sensitive to anything that adds work to the main loop.
+#
+debug:
+  update_interval: 300s
+
+#
+# https://esphome.io/components/preferences
+#
+# Changed values are collected and written to flash every 5 minutes; the scripts
+# wk_edited and wk_edited_settings write sooner after the user has changed something.
+#
+preferences:
+  flash_write_interval: 5min
+
+#
+# https://esphome.io/components/globals
+#
 globals:
+  # Consecutive failed weather requests; drives the retry back-off in wk_weather_retry
   - id: wk_weather_fails
     type: int
     initial_value: "0"
+  # Page of the settings screen shown right now (0-2, five rows per page)
   - id: wk_set_page
     type: int
     initial_value: "0"
@@ -110,12 +269,15 @@ globals:
   - id: wk_active
     type: int
     initial_value: "-1"         # ringing slot, -1 = test
+  # True while the alarm rings (page, LED and tone are active)
   - id: wk_ringing
     type: bool
     initial_value: "false"
+  # The red night view is wanted right now; computed by wk_show
   - id: wk_night_view
     type: bool
     initial_value: "false"
+  # The standby scene may be shown right now; computed by wk_show
   - id: wk_standby_ok
     type: bool
     initial_value: "false"
@@ -125,21 +287,21 @@ globals:
   - id: wk_options
     type: int
     initial_value: "-1"         # switch states last applied
-  # "Name|URL"; plain http only, TLS does not fit next to the audio decoder
+  # "Name|URL", rebuilt from the "Sender n" entities by wk_stations_load.
+  # Plain http only, TLS does not fit next to the audio decoder.
   - id: wk_stations
     type: std::vector<std::string>
     restore_value: false
-    initial_value: |-
-      {
-        "80s80s|http://streams.80s80s.de/web/mp3-192/streams.80s80s.de/",
-        "Klassik Radio|http://live.streams.klassikradio.de/klassikradio-deutschland/stream/mp3",
-        "Toggo Radio|http://radio.toggo.de/live/mp3-128/airable",
-        "BEATS Radio|http://stream.klassikradio.de/beats/mp3"
-      }
+    initial_value: '{"Kein Sender|"}'
+  - id: wk_stations_dirty
+    type: bool
+    initial_value: "true"       # a station entity changed, rebuild the list
+  # Selected radio station: index into wk_stations, kept over reboots
   - id: wk_station
     type: int
     restore_value: true
     initial_value: "0"
+  # Bitrate of the current stream in kbit/s, 0 = unknown
   - id: wk_bitrate
     type: int
     initial_value: "0"
@@ -149,23 +311,19 @@ globals:
   - id: wk_prev_volume
     type: float
     initial_value: "0.5"        # radio volume during an alarm
-external_components:
-  - source:
-      type: local
-      path: components
-    components: [dac_speaker, icy_info]
 
+#
+# https://esphome.io/components/json
+#
 # Needed by wk_weather_apply
+#
 json:
 
-# Mountain silhouette of the standby scene: 320 px wide, transparent sky
-image:
-  - platform: file
-    file: images/berge.png
-    id: wk_berge
-    type: RGB565
-    transparency: alpha_channel
-
+#
+# https://esphome.io/components/font
+#
+# Fonts. Every glyph costs flash, so each font lists only the characters it needs.
+#
 font:
   - file: "${font_digits}"
     id: wk_f_clock
@@ -230,33 +388,71 @@ font:
     bpp: 4
     glyphs: ["\U000F0599", "\U000F0594", "\U000F0595", "\U000F0F31", "\U000F0590", "\U000F0591", "\U000F0596", "\U000F0597", "\U000F0598", "\U000F0593"]
 
+#
+# https://esphome.io/components/output
+#
 output:
+
+  #
+  # Backlight
+  # https://esphome.io/components/output/ledc
+  #
   - platform: ledc
     id: backlight_pwm
-    pin: GPIO27
+    pin: ${PIN_BACKLIGHT}
+
+  #
+  # RGB LED red
+  # https://esphome.io/components/output/ledc
+  #
   # On-board RGB LED, active low
+  #
   - platform: ledc
     id: led_r
     pin:
-      number: GPIO4
+      number: ${PIN_LED_RED}
       inverted: true
+
+  #
+  # RGB LED green
+  # https://esphome.io/components/output/ledc
+  #
   - platform: ledc
     id: led_g
     pin:
-      number: GPIO17
+      number: ${PIN_LED_GREEN}
       inverted: true
+
+  #
+  # RGB LED blue
+  # https://esphome.io/components/output/ledc
+  #
   - platform: ledc
     id: led_b
     pin:
-      number: GPIO16
+      number: ${PIN_LED_BLUE}
       inverted: true
 
+#
+# https://esphome.io/components/light
+#
 light:
+
+  #
+  # Backlight
+  # https://esphome.io/components/light/monochromatic
+  #
   - platform: monochromatic
     id: backlight
     output: backlight_pwm
     restore_mode: ALWAYS_ON
+
+  #
+  # Alarm LED
+  # https://esphome.io/components/light/rgb
+  #
   # Only lit while the alarm rings
+  #
   - platform: rgb
     id: alarm_led
     red: led_r
@@ -265,44 +461,29 @@ light:
     restore_mode: ALWAYS_OFF
     default_transition_length: 0s
 
+#
+# https://esphome.io/components/spi
+#
 # Display settings as in the radio project; touch is turned by 180 degrees for landscape
+#
 spi:
   - id: spi_bus
-    clk_pin: GPIO14
-    mosi_pin: GPIO13
+    clk_pin: ${PIN_SPI_CLK}
+    mosi_pin: ${PIN_SPI_MOSI}
     miso_pin:
-      number: GPIO12
+      number: ${PIN_SPI_MISO}
       ignore_strapping_warning: true
 
-display:
-  - platform: mipi_spi
-    id: panel
-    model: ESP32-2432S028-7789
-    spi_id: spi_bus
-    cs_pin:
-      number: GPIO15
-      ignore_strapping_warning: true
-    dc_pin:
-      number: GPIO2
-      ignore_strapping_warning: true
-    data_rate: 80MHz    # faster screen updates; use 40MHz if the picture shows glitches
-    color_order: BGR
-    invert_colors: false
-    auto_clear_enabled: false
-    update_interval: never
-    dimensions:
-      width: 320
-      height: 240
-    transform:
-      swap_xy: true
-      mirror_x: true
-      mirror_y: false
-
+#
+# https://esphome.io/components/touchscreen/xpt2046
+#
+# Touch is not turned here: the display transform turns the image, and LVGL maps the touch to it
+#
 touchscreen:
   platform: xpt2046
   spi_id: spi_bus
-  cs_pin: GPIO33
-  interrupt_pin: GPIO36
+  cs_pin: ${PIN_TOUCH_CS}
+  interrupt_pin: ${PIN_TOUCH_IRQ}
   threshold: 400
   calibration:
     x_min: 270
@@ -314,12 +495,22 @@ touchscreen:
     mirror_x: false
     mirror_y: false
 
+#
+# https://esphome.io/components/speaker
+#
+# Custom platform dac_speaker (components/dac_speaker): the amplifier of the CYD is hard-wired to a DAC pin
+#
 speaker:
   - platform: dac_speaker
     id: wk_speaker
-    pin: 26
+    pin: ${PIN_SPEAKER}
     buffer_duration: 50ms
 
+#
+# https://esphome.io/components/media_player/speaker
+#
+# One player for radio and alarm tone
+#
 media_player:
   - platform: speaker
     id: radio_player
@@ -347,6 +538,9 @@ media_player:
           lv_label_set_text(id(wk_lbl_radio_title), "");
       - script.execute: wk_radio_show
 
+#
+# icy_info (components/icy_info): reads title and bitrate of the radio stream
+#
 icy_info:
   id: icy_id
   update_interval: 30s
@@ -363,271 +557,34 @@ icy_info:
       - script.execute: wk_radio_show
 
 #
-# Shared shape of the 3 alarm slots' on/off switch. ESPHome ignores
-# top-level keys starting with "." - this one exists solely to carry
-# the anchor. ${n} below is written out (1/2/3), not a substitution.
+# https://esphome.io/components/script
 #
-.wk_alarm_switch: &wk_alarm_switch
-  platform: template
-  icon: mdi:alarm
-  entity_category: config
-  optimistic: true
-  restore_mode: RESTORE_DEFAULT_OFF
-
-switch:
-  - platform: template
-    id: wk_standby_on
-    name: "Standby-Szene"
-    entity_category: config
-    optimistic: true
-    restore_mode: RESTORE_DEFAULT_ON
-  - platform: template
-    id: wk_weather_on
-    name: "Wetteranzeige"
-    entity_category: config
-    optimistic: true
-    restore_mode: RESTORE_DEFAULT_ON
-    on_turn_on:
-      - script.execute: wk_weather_soon
-  # Display and touch turned by 180 degrees; applied by wk_apply_options
-  - platform: template
-    id: wk_flip
-    name: "Bildschirm drehen"
-    entity_category: config
-    optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
-  - <<: *wk_alarm_switch
-    id: wk_on_1
-    name: "Wecker 1"
-  - <<: *wk_alarm_switch
-    id: wk_on_2
-    name: "Wecker 2"
-  - <<: *wk_alarm_switch
-    id: wk_on_3
-    name: "Wecker 3"
-
-number:
-  - platform: template
-    id: wk_lat
-    name: "Standort Breitengrad"
-    unit_of_measurement: "°"
-    mode: box
-    entity_category: config
-    min_value: -90
-    max_value: 90
-    step: 0.01
-    initial_value: "${latitude}"
-    optimistic: true
-    restore_value: true
-    on_value:
-      - script.execute: wk_weather_soon
-  - platform: template
-    id: wk_lon
-    name: "Standort Längengrad"
-    unit_of_measurement: "°"
-    mode: box
-    entity_category: config
-    min_value: -180
-    max_value: 180
-    step: 0.01
-    initial_value: "${longitude}"
-    optimistic: true
-    restore_value: true
-    on_value:
-      - script.execute: wk_weather_soon
-  - platform: template
-    id: wk_standby_bright
-    name: "Standby Helligkeit"
-    unit_of_measurement: "%"
-    entity_category: config
-    min_value: 5
-    max_value: 100
-    step: 5
-    initial_value: 40
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_standby_min
-    name: "Standby nach"
-    unit_of_measurement: "min"
-    entity_category: config
-    min_value: 1
-    max_value: 30
-    step: 1
-    initial_value: 3
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_night_bright
-    name: "Nacht Helligkeit"
-    unit_of_measurement: "%"
-    entity_category: config
-    min_value: 5
-    max_value: 100
-    step: 5
-    initial_value: 20
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_night_from
-    name: "Nacht ab"
-    unit_of_measurement: "h"
-    entity_category: config
-    min_value: 0
-    max_value: 23
-    step: 1
-    initial_value: 22
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_night_to
-    name: "Nacht bis"
-    unit_of_measurement: "h"
-    entity_category: config
-    min_value: 0
-    max_value: 23
-    step: 1
-    initial_value: 6
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_snooze_min
-    name: "Schlummerzeit"
-    unit_of_measurement: min
-    entity_category: config
-    min_value: 1
-    max_value: 30
-    step: 1
-    initial_value: 9
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_volume
-    name: "Wecklautstärke"
-    unit_of_measurement: "%"
-    entity_category: config
-    min_value: 10
-    max_value: 100
-    step: 5
-    initial_value: 70
-    optimistic: true
-    restore_value: true
-  - platform: template
-    id: wk_sunrise_min
-    name: "Sonnenaufgang"
-    unit_of_measurement: min
-    entity_category: config
-    min_value: 0
-    max_value: 30
-    step: 5
-    initial_value: 15
-    optimistic: true
-    restore_value: true
-
+# Scripts: all logic. Overview:
+#   weather:  wk_weather_soon / _retry / _fetch / wk_weather_apply
+#   display:  wk_show (central redraw), wk_scene, wk_apply_options, wk_minute, wk_leave_*
+#   alarm:    wk_ring, wk_silence, wk_snooze, wk_snooze_wait, wk_stop, wk_tone_*
+#   settings: wk_settings_*, wk_location_*, wk_editor_show, wk_edited*
+#   radio:    wk_stations_load, wk_radio_*
 #
-# Shared shape of the 3 alarm slots' time. ${n} below is written out
-# (1/2/3), not a substitution.
-#
-.wk_alarm_time: &wk_alarm_time
-  platform: template
-  type: time
-  entity_category: config
-  optimistic: true
-  restore_value: true
-  initial_value: "07:00:00"
-
-datetime:
-  - <<: *wk_alarm_time
-    id: wk_time_1
-    name: "Wecker 1 Zeit"
-  - <<: *wk_alarm_time
-    id: wk_time_2
-    name: "Wecker 2 Zeit"
-  - <<: *wk_alarm_time
-    id: wk_time_3
-    name: "Wecker 3 Zeit"
-
-#
-# Shared shape of the 3 alarm slots' weekday choice. ${n} below is
-# written out (1/2/3), not a substitution.
-#
-.wk_alarm_days: &wk_alarm_days
-  platform: template
-  entity_category: config
-  optimistic: true
-  restore_value: true
-  # Order matters: the lambdas below use the option index.
-  options: ["Einmal", "Jeden Tag", "Mo-Fr", "Sa+So"]
-  initial_option: "Mo-Fr"
-
-select:
-  - <<: *wk_alarm_days
-    id: wk_days_1
-    name: "Wecker 1 Tage"
-  - <<: *wk_alarm_days
-    id: wk_days_2
-    name: "Wecker 2 Tage"
-  - <<: *wk_alarm_days
-    id: wk_days_3
-    name: "Wecker 3 Tage"
-
-#
-# Shared shape of the 3 alarm slots' name. ${n} below is written out
-# (1/2/3), not a substitution.
-#
-.wk_alarm_name: &wk_alarm_name
-  platform: template
-  mode: text
-  entity_category: config
-  optimistic: true
-  restore_value: true
-  max_length: 20
-  initial_value: ""
-
-text:
-  - <<: *wk_alarm_name
-    id: wk_name_1
-    name: "Wecker 1 Name"
-  - <<: *wk_alarm_name
-    id: wk_name_2
-    name: "Wecker 2 Name"
-  - <<: *wk_alarm_name
-    id: wk_name_3
-    name: "Wecker 3 Name"
-
-button:
-  - platform: template
-    name: "Schlummern"
-    on_press:
-      - script.execute: wk_snooze
-      - script.execute: wk_wake
-  - platform: template
-    name: "Wecker Stopp"
-    on_press:
-      - script.execute: wk_stop
-      - script.execute: wk_wake
-  - platform: template
-    name: "Wecker Test"
-    entity_category: diagnostic
-    on_press:
-      - lambda: 'id(wk_active) = -1;'
-      - script.execute: wk_ring
-
-binary_sensor:
-  - platform: template
-    name: "Wecker klingelt"
-    lambda: 'return id(wk_ringing);'
-
 script:
+
+  #
+  # Weather: reload after a change
+  #
   # Reload shortly after the last change of the location
+  #
   - id: wk_weather_soon
     mode: restart
     then:
       - delay: 5s
       - script.execute: wk_weather_fetch
 
+  #
+  # Weather: retry with back-off
+  #
   # A failed request freezes the display for several seconds, so back off:
   # retry after 1 and 5 minutes, then only with the regular 15 minute interval
+  #
   - id: wk_weather_retry
     mode: restart
     then:
@@ -639,6 +596,12 @@ script:
             - delay: !lambda 'return id(wk_weather_fails) == 1 ? 60000 : 300000;'
             - script.execute: wk_weather_fetch
 
+  #
+  # Weather: request
+  #
+  # Requests current weather and today's high and low from Open-Meteo, as little as possible:
+  # not while the alarm rings, not while the radio plays (no RAM for TLS), only with Wi-Fi.
+  #
   - id: wk_weather_fetch
     then:
       - if:
@@ -673,6 +636,13 @@ script:
                       else:
                         - script.execute: wk_weather_retry
 
+  #
+  # Redraw
+  #
+  # Central redraw, called every minute and after every change. It fills the clock, date and
+  # next-alarm labels, decides between day view, night view and standby scene, and sets the
+  # backlight (night level, sunrise ramp before an alarm, standby level).
+  #
   - id: wk_show
     mode: restart
     then:
@@ -683,6 +653,7 @@ script:
                                              "Donnerstag", "Freitag", "Samstag"};
           static const char *const MONTHS[] = {"Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
                                                "August", "September", "Oktober", "November", "Dezember"};
+          // The time is shown on the clock, night, standby, alarm and radio pages
           const std::string hhmm = str_sprintf("%02d:%02d", now.hour, now.minute);
           lv_label_set_text(id(wk_lbl_clock), hhmm.c_str());
           lv_label_set_text(id(wk_lbl_night_clock), hhmm.c_str());
@@ -696,6 +667,7 @@ script:
           lv_label_set_text(id(wk_lbl_date), str_sprintf("%s, %d. %s", DAYS[now.day_of_week - 1],
                             now.day_of_month, MONTHS[now.month - 1]).c_str());
 
+          // The three alarm slots; the arrays are indexed by slot number (0-2)
           esphome::datetime::TimeEntity *t[] = {id(wk_time_1), id(wk_time_2), id(wk_time_3)};
           esphome::switch_::Switch *o[] = {id(wk_on_1), id(wk_on_2), id(wk_on_3)};
           esphome::select::Select *d[] = {id(wk_days_1), id(wk_days_2), id(wk_days_3)};
@@ -716,6 +688,7 @@ script:
               break;
             }
           }
+          // Next alarm in the top bar. A waiting snooze shows a different icon and a hint.
           const bool snoozing = id(wk_snooze_wait).is_running();
           lv_label_set_text(id(wk_ic_alarm), snoozing ? "\U000F068E" : "\U000F0020");
           std::string next = "Aus";
@@ -732,6 +705,8 @@ script:
           if (snoozing || slot >= 0) lv_obj_set_hidden(id(wk_night_alarm), false);
           else lv_obj_set_hidden(id(wk_night_alarm), true);
 
+          // What should the display be doing? Night view, sunrise ramp (backlight rises before an
+          // alarm) or normal. "sunrise" is true during the last wk_sunrise_min minutes before an alarm.
           const int from = (int) id(wk_night_from).state, to = (int) id(wk_night_to).state;
           // The night usually wraps around midnight
           const bool night = from > to ? now.hour >= from || now.hour < to : now.hour >= from && now.hour < to;
@@ -742,9 +717,11 @@ script:
           const bool in_settings = id(wk_page_settings)->is_showing() || id(wk_page_location)->is_showing();
           const bool dark = night && !sunrise && !id(wk_peek) && !in_settings;
           id(wk_night_view) = dark;
-          // No picture at night, during sunrise, alarm or snooze
+          // No scene at night, during sunrise, alarm or snooze
           id(wk_standby_ok) = id(wk_standby_on).state && !night && !sunrise && !snoozing && !id(wk_ringing);
 
+          // Target backlight level: full while ringing, rising during the sunrise ramp, dim at night,
+          // the standby level while the scene is showing
           const float night_level = id(wk_night_bright).state / 100.0f;
           float level = 1.0f;
           if (id(wk_ringing)) level = 1.0f;
@@ -759,7 +736,7 @@ script:
           if (!id(backlight).remote_values.is_on() || (!hold && std::abs(level - current) > 0.004f)) {
             id(backlight).turn_on().set_brightness(level).set_transition_length(level < current ? 2000 : 1500).perform();
           }
-      # The night view replaces clock and standby pictures; editor and alarm screen stay
+      # The night view replaces the clock and the standby scene; editor and alarm screen stay
       - if:
           condition:
             lambda: 'return id(wk_night_view) && (id(wk_page_clock)->is_showing() || id(wk_page_standby)->is_showing());'
@@ -782,7 +759,11 @@ script:
                 animation: FADE_IN
                 time: 1000ms
 
+  #
+  # Wake from the night view
+  #
   # Any action ends the night view; it returns 15 s after the last one
+  #
   - id: wk_wake
     then:
       - if:
@@ -798,6 +779,11 @@ script:
                 time: 1000ms
             - script.execute: wk_show
 
+  #
+  # Leave the radio
+  #
+  # Leave the radio, alarm editor or settings: slide back to the clock, then redraw
+  #
   - id: wk_leave_radio
     mode: restart
     then:
@@ -808,6 +794,9 @@ script:
       - delay: 350ms
       - script.execute: wk_show
 
+  #
+  # Leave the alarm editor
+  #
   - id: wk_leave_edit
     mode: restart
     then:
@@ -818,6 +807,9 @@ script:
       - delay: 350ms
       - script.execute: wk_show
 
+  #
+  # Leave the settings
+  #
   - id: wk_leave_settings
     mode: restart
     then:
@@ -828,6 +820,11 @@ script:
       - delay: 350ms
       - script.execute: wk_show
 
+  #
+  # Minute tick
+  #
+  # Runs at second 0 of every minute: starts alarms that are due, then redraws
+  #
   - id: wk_minute
     then:
       - lambda: |-
@@ -847,6 +844,12 @@ script:
           }
       - script.execute: wk_show
 
+  #
+  # Alarm: start
+  #
+  # Alarm start: shows the alarm page, ramps up the LED and starts the tone.
+  # Gives up by itself after 30 minutes.
+  #
   - id: wk_ring
     mode: single
     then:
@@ -903,6 +906,11 @@ script:
       - delay: 30min
       - script.execute: wk_stop
 
+  #
+  # Alarm: silence
+  #
+  # Ends tone, LED and alarm page. The snooze timer is not touched.
+  #
   - id: wk_silence
     then:
       - lambda: |-
@@ -917,6 +925,11 @@ script:
           then:
             - lvgl.page.show: wk_page_clock
 
+  #
+  # Alarm: snooze
+  #
+  # Snooze: silences a ringing alarm and arms the snooze timer
+  #
   - id: wk_snooze
     then:
       - if:
@@ -928,12 +941,22 @@ script:
             - script.execute: wk_snooze_wait
             - script.execute: wk_show
 
+  #
+  # Alarm: snooze timer
+  #
+  # The snooze timer: waits for the snooze time, then rings again
+  #
   - id: wk_snooze_wait
     mode: restart
     then:
       - delay: !lambda 'return (uint32_t) id(wk_snooze_min).state * 60000;'
       - script.execute: wk_ring
 
+  #
+  # Alarm: stop
+  #
+  # Full stop: cancels a waiting snooze and silences a ringing alarm
+  #
   - id: wk_stop
     then:
       - script.stop: wk_snooze_wait
@@ -945,6 +968,11 @@ script:
             - script.stop: wk_ring
       - script.execute: wk_show
 
+  #
+  # Alarm editor: redraw
+  #
+  # Fills the alarm editor with the selected slot
+  #
   - id: wk_editor_show
     then:
       - lambda: |-
@@ -959,7 +987,11 @@ script:
           lv_label_set_text(id(wk_lbl_on), o[i]->state ? "An" : "Aus");
           lv_obj_set_style_bg_color(id(wk_btn_on), lv_color_hex(o[i]->state ? 0x8A5A14 : 0x252A36), 0);
 
+  #
+  # Alarm editor: after a change
+  #
   # After a change on the panel: redraw, then write to flash
+  #
   - id: wk_edited
     mode: restart
     then:
@@ -969,7 +1001,11 @@ script:
       - delay: 5s
       - lambda: 'global_preferences->sync();'
 
+  #
+  # Standby scene
+  #
   # Moves sun, moon, stars and birds of the standby scene; force = redraw the sky right away
+  #
   - id: wk_scene
     parameters:
       force: bool
@@ -984,13 +1020,18 @@ script:
           int tz = (now.hour * 60 + now.minute) - (utc.tm_hour * 60 + utc.tm_min);
           if (tz > 720) tz -= 1440;
           if (tz < -720) tz += 1440;
+          // scene.h takes the bird widgets as a plain array
           lv_obj_t *birds[] = {id(wk_bird_0)->obj, id(wk_bird_1)->obj, id(wk_bird_2)->obj, id(wk_bird_3)->obj,
                                id(wk_bird_4)->obj, id(wk_bird_5)->obj, id(wk_bird_6)->obj};
-          scene::tick(id(wk_page_standby)->obj, id(wk_sky_layer), birds, id(wk_img_berge),
+          scene::tick(id(wk_page_standby)->obj, id(wk_sky_layer), birds, id(wk_mountains),
                       id(wk_lat).state, id(wk_lon).state, now.day_of_year,
                       now.hour * 60.0f + now.minute + now.second / 60.0f, tz, force);
 
+  #
+  # Apply the switch options
+  #
   # Without weather the time column moves to the middle of the screen
+  #
   - id: wk_apply_options
     then:
       - lambda: |-
@@ -1014,10 +1055,18 @@ script:
             - lvgl.display.set_rotation: 0
       - script.execute: wk_show
 
+  #
+  # Settings: redraw
+  #
   # Settings page: fills the five rows with the entries of the current page
+  #
   - id: wk_settings_show
     then:
       - lambda: |-
+          // One entry per setting; the order defines the pages (five rows each). Each entry has either a
+          // number (shown as - value +) or a switch (shown as one toggle button), the other one is nullptr.
+          // When settings are added, change the counts here, in wk_settings_change ("i >= 11") and in the
+          // page count of the "Seite" button.
           static const char *const NAMES[] = {"Standby-Szene", "Standby-Helligkeit", "Standby nach", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit", "Bildschirm drehen"};
           static const char *const UNITS[] = {"", " %", " min", "", " min", " %", " min", " Uhr", " Uhr", " %", ""};
           esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr};
@@ -1054,6 +1103,11 @@ script:
           else lv_obj_set_hidden(id(wk_btn_location), true);
           lv_label_set_text(id(wk_set_title), str_sprintf("Einstellungen %d/3", id(wk_set_page) + 1).c_str());
 
+  #
+  # Settings: change a row
+  #
+  # A tap on - or + (or the toggle) of one settings row
+  #
   - id: wk_settings_change
     parameters:
       row: int
@@ -1077,12 +1131,22 @@ script:
       - script.execute: wk_settings_show
       - script.execute: wk_edited_settings
 
+  #
+  # Location: redraw
+  #
+  # Refreshes the two coordinate labels
+  #
   - id: wk_location_show
     then:
       - lambda: |-
           lv_label_set_text(id(wk_lbl_lat), str_sprintf("Breitengrad:  %.2f°", id(wk_lat).state).c_str());
           lv_label_set_text(id(wk_lbl_lon), str_sprintf("Längengrad:  %.2f°", id(wk_lon).state).c_str());
 
+  #
+  # Location: step
+  #
+  # Moves latitude or longitude by delta, rounded to 0.01 and limited to the valid range
+  #
   - id: wk_location_change
     parameters:
       lon: bool
@@ -1096,7 +1160,11 @@ script:
       - script.execute: wk_location_show
       - script.execute: wk_edited_settings
 
+  #
+  # Settings: write to flash
+  #
   # Write to flash a few seconds after the last change
+  #
   - id: wk_edited_settings
     mode: restart
     then:
@@ -1104,7 +1172,11 @@ script:
       - delay: 5s
       - lambda: 'global_preferences->sync();'
 
+  #
+  # Weather: show the response
+  #
   # Takes the Open-Meteo JSON and fills the right-hand column
+  #
   - id: wk_weather_apply
     parameters:
       body: string
@@ -1137,6 +1209,35 @@ script:
             return true;
           });
 
+  #
+  # Radio: build the station list
+  #
+  # Builds the station list from the 8 name/URL entities; slots without URL are skipped
+  #
+  - id: wk_stations_load
+    then:
+      - lambda: |-
+          esphome::text::Text *names[] = {id(wk_st_name_1), id(wk_st_name_2), id(wk_st_name_3), id(wk_st_name_4),
+                                          id(wk_st_name_5), id(wk_st_name_6), id(wk_st_name_7), id(wk_st_name_8)};
+          esphome::text::Text *urls[] = {id(wk_st_url_1), id(wk_st_url_2), id(wk_st_url_3), id(wk_st_url_4),
+                                         id(wk_st_url_5), id(wk_st_url_6), id(wk_st_url_7), id(wk_st_url_8)};
+          id(wk_stations).clear();
+          for (int i = 0; i < 8; i++) {
+            const std::string &url = urls[i]->state;
+            if (url.empty()) continue;
+            const std::string name = names[i]->state.empty() ? str_sprintf("Sender %d", i + 1) : names[i]->state;
+            id(wk_stations).push_back(name + "|" + url);
+          }
+          // The list must never be empty: the screens count with its size
+          if (id(wk_stations).empty()) id(wk_stations).push_back("Kein Sender|");
+          id(wk_stations_dirty) = false;
+      - script.execute: wk_radio_show
+
+  #
+  # Radio: redraw
+  #
+  # Redraws the radio page from the player state. Also keeps the station index valid.
+  #
   - id: wk_radio_show
     mode: restart
     then:
@@ -1159,7 +1260,11 @@ script:
               ? str_sprintf("Aus in %d min", id(wk_sleep_left)).c_str() : "Schlaftimer");
           lv_obj_set_style_text_color(id(wk_ic_radio), lv_color_hex(playing ? 0xFFB340 : 0x8C95A8), 0);
 
+  #
+  # Radio: start
+  #
   # Starts the selected station
+  #
   - id: wk_radio_start
     then:
       - lambda: |-
@@ -1167,6 +1272,7 @@ script:
           id(wk_station) = ((id(wk_station) % count) + count) % count;
           const std::string &entry = id(wk_stations)[id(wk_station)];
           const std::string url = entry.substr(entry.find('|') + 1);
+          if (url.empty()) return;   // no station configured
           id(wk_bitrate) = 0;
           lv_label_set_text(id(wk_lbl_radio_title), "");
           id(radio_player)->make_call().set_media_url(url).perform();
@@ -1174,6 +1280,11 @@ script:
           id(icy_id)->request_now();
       - script.execute: wk_radio_show
 
+  #
+  # Radio: stop
+  #
+  # Stops the stream and cancels the sleep timer
+  #
   - id: wk_radio_stop
     then:
       - script.stop: wk_sleep_run
@@ -1183,6 +1294,11 @@ script:
           announcement: true
       - script.execute: wk_radio_show
 
+  #
+  # Radio: start / stop
+  #
+  # Start/stop button
+  #
   - id: wk_radio_toggle
     then:
       - if:
@@ -1193,6 +1309,11 @@ script:
           else:
             - script.execute: wk_radio_stop
 
+  #
+  # Radio: previous / next station
+  #
+  # Previous or next station (delta -1 or +1); switches the stream at once if it is playing
+  #
   - id: wk_radio_step
     parameters:
       delta: int
@@ -1206,6 +1327,11 @@ script:
           else:
             - script.execute: wk_radio_start
 
+  #
+  # Radio: volume
+  #
+  # Changes the radio volume by delta (0.0 to 1.0)
+  #
   - id: wk_radio_volume
     parameters:
       delta: float
@@ -1214,7 +1340,11 @@ script:
           const float volume = clamp(id(radio_player)->volume + delta, 0.0f, 1.0f);
           id(radio_player)->make_call().set_volume(volume).perform();
 
+  #
+  # Radio: sleep timer
+  #
   # Sleep timer: off, 15, 30, 45, 60, 90 minutes; starts the radio if needed
+  #
   - id: wk_radio_sleep
     then:
       - lambda: |-
@@ -1237,6 +1367,11 @@ script:
                   - script.execute: wk_radio_start
       - script.execute: wk_radio_show
 
+  #
+  # Radio: sleep countdown
+  #
+  # Counts the sleep timer down once a minute and stops the radio at zero
+  #
   - id: wk_sleep_run
     mode: restart
     then:
@@ -1251,7 +1386,11 @@ script:
           id: radio_player
           announcement: true
 
+  #
+  # Alarm tone: start
+  #
   # Alarm tone: replaces the radio, repeats and gets louder within one minute
+  #
   - id: wk_tone_start
     mode: restart
     then:
@@ -1275,6 +1414,9 @@ script:
                 announcement: true
             - delay: 2500ms
 
+  #
+  # Alarm tone: volume ramp
+  #
   - id: wk_tone_ramp
     mode: restart
     then:
@@ -1287,6 +1429,9 @@ script:
                 const float volume = 0.1f + (target - 0.1f) * (iteration + 1) / 20.0f;
                 id(radio_player)->make_call().set_volume(volume).perform();
 
+  #
+  # Alarm tone: stop
+  #
   - id: wk_tone_stop
     then:
       - script.stop: wk_tone_start
@@ -1296,8 +1441,16 @@ script:
           announcement: true
       - lambda: 'id(radio_player)->make_call().set_volume(id(wk_prev_volume)).perform();'
 
+#
+# https://esphome.io/components/interval
+#
 interval:
+
+  #
+  # Standby scene beat
+  #
   # Standby scene: twinkling stars and flying birds need a steady beat
+  #
   - interval: 500ms
     then:
       - if:
@@ -1307,12 +1460,29 @@ interval:
             - script.execute:
                 id: wk_scene
                 force: false
+
+  #
+  # Weather refresh
+  #
+  # Regular weather refresh
+  #
   - interval: 15min
     then:
       - script.execute: wk_weather_fetch
+
+  #
+  # Housekeeping
+  #
   # Checked repeatedly, so the scene also appears when the night ends
+  #
   - interval: 1s
     then:
+      # Station entities changed in Home Assistant (also once after boot, restored before LVGL is set up)
+      - if:
+          condition:
+            lambda: 'return id(wk_stations_dirty);'
+          then:
+            - script.execute: wk_stations_load
       # Also catches changes made in Home Assistant. Not done in the switches
       # themselves: they are restored before LVGL is set up.
       - if:
@@ -1362,9 +1532,621 @@ interval:
                 id: wk_scene
                 force: true
 
+#
+# https://esphome.io/components/number
+#
+number:
+
+  #
+  # Standort Breitengrad
+  #
+  # Location: used for the weather request and for the position of the sun in the standby scene
+  #
+  - platform: template
+    id: wk_lat
+    name: "Standort Breitengrad"
+    unit_of_measurement: "°"
+    mode: box
+    entity_category: config
+    min_value: -90
+    max_value: 90
+    step: 0.01
+    initial_value: "${latitude}"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: wk_weather_soon
+
+  #
+  # Standort Längengrad
+  #
+  - platform: template
+    id: wk_lon
+    name: "Standort Längengrad"
+    unit_of_measurement: "°"
+    mode: box
+    entity_category: config
+    min_value: -180
+    max_value: 180
+    step: 0.01
+    initial_value: "${longitude}"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: wk_weather_soon
+
+  #
+  # Standby Helligkeit
+  #
+  # Settings of the settings pages. The sunrise length is limited to 30 minutes in steps of 5.
+  #
+  - platform: template
+    id: wk_standby_bright
+    name: "Standby Helligkeit"
+    unit_of_measurement: "%"
+    entity_category: config
+    min_value: 5
+    max_value: 100
+    step: 5
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+
+  #
+  # Standby nach
+  #
+  - platform: template
+    id: wk_standby_min
+    name: "Standby nach"
+    unit_of_measurement: "min"
+    entity_category: config
+    min_value: 1
+    max_value: 30
+    step: 1
+    initial_value: 3
+    optimistic: true
+    restore_value: true
+
+  #
+  # Nacht Helligkeit
+  #
+  - platform: template
+    id: wk_night_bright
+    name: "Nacht Helligkeit"
+    unit_of_measurement: "%"
+    entity_category: config
+    min_value: 5
+    max_value: 100
+    step: 5
+    initial_value: 20
+    optimistic: true
+    restore_value: true
+
+  #
+  # Nacht ab
+  #
+  - platform: template
+    id: wk_night_from
+    name: "Nacht ab"
+    unit_of_measurement: "h"
+    entity_category: config
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 22
+    optimistic: true
+    restore_value: true
+
+  #
+  # Nacht bis
+  #
+  - platform: template
+    id: wk_night_to
+    name: "Nacht bis"
+    unit_of_measurement: "h"
+    entity_category: config
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 6
+    optimistic: true
+    restore_value: true
+
+  #
+  # Schlummerzeit
+  #
+  - platform: template
+    id: wk_snooze_min
+    name: "Schlummerzeit"
+    unit_of_measurement: min
+    entity_category: config
+    min_value: 1
+    max_value: 30
+    step: 1
+    initial_value: 9
+    optimistic: true
+    restore_value: true
+
+  #
+  # Wecklautstärke
+  #
+  - platform: template
+    id: wk_volume
+    name: "Wecklautstärke"
+    unit_of_measurement: "%"
+    entity_category: config
+    min_value: 10
+    max_value: 100
+    step: 5
+    initial_value: 70
+    optimistic: true
+    restore_value: true
+
+  #
+  # Sonnenaufgang
+  #
+  - platform: template
+    id: wk_sunrise_min
+    name: "Sonnenaufgang"
+    unit_of_measurement: min
+    entity_category: config
+    min_value: 0
+    max_value: 30
+    step: 5
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+
+#
+# Shared shape of the 3 alarm slots' time. ${n} below is written out
+# (1/2/3), not a substitution.
+#
+.wk_alarm_time: &wk_alarm_time
+  platform: template
+  type: time
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  initial_value: "07:00:00"
+
+#
+# https://esphome.io/components/datetime/template
+#
+datetime:
+
+  #
+  # Wecker 1 Zeit
+  #
+  - <<: *wk_alarm_time
+    id: wk_time_1
+    name: "Wecker 1 Zeit"
+
+  #
+  # Wecker 2 Zeit
+  #
+  - <<: *wk_alarm_time
+    id: wk_time_2
+    name: "Wecker 2 Zeit"
+
+  #
+  # Wecker 3 Zeit
+  #
+  - <<: *wk_alarm_time
+    id: wk_time_3
+    name: "Wecker 3 Zeit"
+
+#
+# Shared shapes of the 8 radio station slots. A slot without URL is skipped.
+# The values are kept in flash: once stored, they replace the initial_value
+# below, so station changes are made in Home Assistant (or by ESPHome's web
+# interface), not here. Plain http:// URLs only.
+#
+.wk_station_name: &wk_station_name
+  platform: template
+  mode: text
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  max_length: 24
+  on_value:
+    - lambda: 'id(wk_stations_dirty) = true;'
+
+.wk_station_url: &wk_station_url
+  platform: template
+  mode: text
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  max_length: 255
+  on_value:
+    - lambda: 'id(wk_stations_dirty) = true;'
+
+#
+# Shared shape of the 3 alarm slots' name. ${n} below is written out
+# (1/2/3), not a substitution.
+#
+.wk_alarm_name: &wk_alarm_name
+  platform: template
+  mode: text
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  max_length: 20
+  initial_value: ""
+
+#
+# https://esphome.io/components/text
+#
+text:
+
+  #
+  # Wecker 1 Name
+  #
+  - <<: *wk_alarm_name
+    id: wk_name_1
+    name: "Wecker 1 Name"
+
+  #
+  # Wecker 2 Name
+  #
+  - <<: *wk_alarm_name
+    id: wk_name_2
+    name: "Wecker 2 Name"
+
+  #
+  # Wecker 3 Name
+  #
+  - <<: *wk_alarm_name
+    id: wk_name_3
+    name: "Wecker 3 Name"
+
+  #
+  # Sender 1 Name
+  #
+  # Radio stations, 8 slots of name and URL. wk_stations_load builds the station list from them.
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_1
+    name: "Sender 1 Name"
+    initial_value: "80s80s"
+
+  #
+  # Sender 1 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_1
+    name: "Sender 1 URL"
+    initial_value: "http://streams.80s80s.de/web/mp3-192/streams.80s80s.de/"
+
+  #
+  # Sender 2 Name
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_2
+    name: "Sender 2 Name"
+    initial_value: "Klassik Radio"
+
+  #
+  # Sender 2 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_2
+    name: "Sender 2 URL"
+    initial_value: "http://live.streams.klassikradio.de/klassikradio-deutschland/stream/mp3"
+
+  #
+  # Sender 3 Name
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_3
+    name: "Sender 3 Name"
+    initial_value: "Toggo Radio"
+
+  #
+  # Sender 3 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_3
+    name: "Sender 3 URL"
+    initial_value: "http://radio.toggo.de/live/mp3-128/airable"
+
+  #
+  # Sender 4 Name
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_4
+    name: "Sender 4 Name"
+    initial_value: "BEATS Radio"
+
+  #
+  # Sender 4 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_4
+    name: "Sender 4 URL"
+    initial_value: "http://stream.klassikradio.de/beats/mp3"
+
+  #
+  # Sender 5 Name
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_5
+    name: "Sender 5 Name"
+    initial_value: ""
+
+  #
+  # Sender 5 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_5
+    name: "Sender 5 URL"
+    initial_value: ""
+
+  #
+  # Sender 6 Name
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_6
+    name: "Sender 6 Name"
+    initial_value: ""
+
+  #
+  # Sender 6 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_6
+    name: "Sender 6 URL"
+    initial_value: ""
+
+  #
+  # Sender 7 Name
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_7
+    name: "Sender 7 Name"
+    initial_value: ""
+
+  #
+  # Sender 7 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_7
+    name: "Sender 7 URL"
+    initial_value: ""
+
+  #
+  # Sender 8 Name
+  #
+  - <<: *wk_station_name
+    id: wk_st_name_8
+    name: "Sender 8 Name"
+    initial_value: ""
+
+  #
+  # Sender 8 URL
+  #
+  - <<: *wk_station_url
+    id: wk_st_url_8
+    name: "Sender 8 URL"
+    initial_value: ""
+
+#
+# https://esphome.io/components/binary_sensor
+#
+binary_sensor:
+
+  #
+  # Wecker klingelt
+  #
+  - platform: template
+    name: "Wecker klingelt"
+    lambda: 'return id(wk_ringing);'
+
+#
+# Shared shape of the 3 alarm slots' weekday choice. ${n} below is
+# written out (1/2/3), not a substitution.
+#
+.wk_alarm_days: &wk_alarm_days
+  platform: template
+  entity_category: config
+  optimistic: true
+  restore_value: true
+  # Order matters: the lambdas below use the option index.
+  options: ["Einmal", "Jeden Tag", "Mo-Fr", "Sa+So"]
+  initial_option: "Mo-Fr"
+
+#
+# https://esphome.io/components/select
+#
+select:
+
+  #
+  # Wecker 1 Tage
+  #
+  - <<: *wk_alarm_days
+    id: wk_days_1
+    name: "Wecker 1 Tage"
+
+  #
+  # Wecker 2 Tage
+  #
+  - <<: *wk_alarm_days
+    id: wk_days_2
+    name: "Wecker 2 Tage"
+
+  #
+  # Wecker 3 Tage
+  #
+  - <<: *wk_alarm_days
+    id: wk_days_3
+    name: "Wecker 3 Tage"
+
+#
+# https://esphome.io/components/button
+#
+button:
+
+  #
+  # Schlummern
+  #
+  - platform: template
+    name: "Schlummern"
+    on_press:
+      - script.execute: wk_snooze
+      - script.execute: wk_wake
+
+  #
+  # Wecker Stopp
+  #
+  - platform: template
+    name: "Wecker Stopp"
+    on_press:
+      - script.execute: wk_stop
+      - script.execute: wk_wake
+
+  #
+  # Wecker Test
+  #
+  - platform: template
+    name: "Wecker Test"
+    entity_category: diagnostic
+    on_press:
+      - lambda: 'id(wk_active) = -1;'
+      - script.execute: wk_ring
+
+  #
+  # Vogelflug Test
+  #
+  # Test of the standby scene: opens it and sends a flock of birds at once
+  #
+  - platform: template
+    name: "Vogelflug Test"
+    entity_category: diagnostic
+    on_press:
+      - lvgl.page.show: wk_page_standby
+      - script.execute:
+          id: wk_scene
+          force: true
+      - lambda: 'scene::flock_now();'
+
+#
+# Shared shape of the 3 alarm slots' on/off switch. ESPHome ignores
+# top-level keys starting with "." - this one exists solely to carry
+# the anchor. ${n} below is written out (1/2/3), not a substitution.
+#
+.wk_alarm_switch: &wk_alarm_switch
+  platform: template
+  icon: mdi:alarm
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_OFF
+
+#
+# https://esphome.io/components/switch
+#
+switch:
+
+  #
+  # Standby-Szene
+  #
+  - platform: template
+    id: wk_standby_on
+    name: "Standby-Szene"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  #
+  # Wetteranzeige
+  #
+  - platform: template
+    id: wk_weather_on
+    name: "Wetteranzeige"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - script.execute: wk_weather_soon
+
+  #
+  # Bildschirm drehen
+  #
+  # Display and touch turned by 180 degrees; applied by wk_apply_options
+  #
+  - platform: template
+    id: wk_flip
+    name: "Bildschirm drehen"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  #
+  # Wecker 1
+  #
+  - <<: *wk_alarm_switch
+    id: wk_on_1
+    name: "Wecker 1"
+
+  #
+  # Wecker 2
+  #
+  - <<: *wk_alarm_switch
+    id: wk_on_2
+    name: "Wecker 2"
+
+  #
+  # Wecker 3
+  #
+  - <<: *wk_alarm_switch
+    id: wk_on_3
+    name: "Wecker 3"
+
+#
+# https://esphome.io/components/display/mipi_spi
+#
+# Display settings as in the radio project
+#
+display:
+  - platform: mipi_spi
+    id: panel
+    model: ESP32-2432S028-7789
+    spi_id: spi_bus
+    cs_pin:
+      number: ${PIN_DISPLAY_CS}
+      ignore_strapping_warning: true
+    dc_pin:
+      number: ${PIN_DISPLAY_DC}
+      ignore_strapping_warning: true
+    data_rate: 80MHz    # faster screen updates; use 40MHz if the picture shows glitches
+    color_order: BGR
+    invert_colors: false
+    auto_clear_enabled: false
+    update_interval: never
+    dimensions:
+      width: 320
+      height: 240
+    transform:
+      swap_xy: true
+      mirror_x: true
+      mirror_y: false
+
+#
+# https://esphome.io/components/lvgl
+#
+# The screens. All coordinates are for the 320x240 landscape display.
+# Pages: clock (main), night, standby, settings, location, edit (alarm editor), ring, radio.
+# The pages are opened by the buttons and scripts above (lvgl.page.show).
+#
 lvgl:
   buffer_size: 10%    # RAM is needed for the audio stream
   pages:
+
+    #
+    # Main screen
+    #
+    # Time and date on the left, weather on the right, icons on top.
+    # A full-screen button below the icons ends a snooze when held.
+    #
     - id: wk_page_clock
       bg_color: 0x111319
       pad_all: 0
@@ -1524,6 +2306,11 @@ lvgl:
                   animation: OVER_LEFT
                   time: 300ms
 
+    #
+    # Night view
+    #
+    # Only big red digits and the next alarm. A tap shows the day view for 15 s.
+    #
     - id: wk_page_night
       bg_color: 0x000000
       pad_all: 0
@@ -1577,12 +2364,17 @@ lvgl:
               - script.execute: wk_stop
               - script.execute: wk_wake
 
+    #
+    # Standby scene
+    #
+    # Any tap returns to the clock.
+    #
     - id: wk_page_standby
       bg_color: 0x000000
       pad_all: 0
       scrollbar_mode: "OFF"
       widgets:
-        # Layers, back to front: sky objects (stars, sun, moon), mountains, birds, clock
+        # Layers, back to front: sky objects (stars, sun, moon), mountains (drawn by scene.h), birds, clock
         - obj:
             id: wk_sky_layer
             x: 0
@@ -1594,12 +2386,17 @@ lvgl:
             pad_all: 0
             clickable: false
             scrollbar_mode: "OFF"
-        - image:
-            id: wk_img_berge
-            src: wk_berge
+        - obj:
+            id: wk_mountains
             x: 0
             y: 105
+            width: 320
+            height: 135
+            bg_opa: 0%
+            border_width: 0
+            pad_all: 0
             clickable: false
+            scrollbar_mode: "OFF"
         # The birds are lines (two wing strokes); scene.h moves them and swaps the points
         - line:
             id: wk_bird_0
@@ -1657,6 +2454,7 @@ lvgl:
             line_width: 2
             line_color: 0x1C2530
             line_rounded: true
+        # Small clock in the corner, on a translucent chip so it stays readable on any sky
         - obj:
             x: 236
             y: 202
@@ -1687,6 +2485,11 @@ lvgl:
               - lvgl.page.show: wk_page_clock
               - script.execute: wk_show
 
+    #
+    # Settings
+    #
+    # Five rows per page, three pages. The row widgets are shared by YAML anchors.
+    #
     - id: wk_page_settings
       bg_color: 0x111319
       pad_all: 0
@@ -1731,6 +2534,8 @@ lvgl:
                   text_color: 0xF5F6FA
             on_click:
               - script.execute: wk_leave_settings
+        # The rows are filled by wk_settings_show. Row 0 defines the look with anchors (&wk_set_*_base),
+        # the other rows reuse it (*wk_set_*_base). A row shows either - value + or one toggle button.
         - obj:
             id: wk_set_row_0
             y: 40
@@ -1969,6 +2774,7 @@ lvgl:
                         row: 4
                         up: true
 
+        # Opens the location page; only visible on the last settings page
         - button:
             id: wk_btn_location
             hidden: true
@@ -1989,6 +2795,11 @@ lvgl:
               - script.execute: wk_location_show
               - lvgl.page.show: wk_page_location
 
+    #
+    # Location
+    #
+    # Latitude and longitude with step buttons
+    #
     - id: wk_page_location
       bg_color: 0x111319
       pad_all: 0
@@ -2017,7 +2828,7 @@ lvgl:
         - label:
             x: 10
             y: 214
-            text: "Das Wetter wird danach neu geladen."
+            text: "Taste halten wiederholt den Schritt."
             text_font: wk_f13
             text_color: 0x8C95A8
         - button:
@@ -2037,8 +2848,35 @@ lvgl:
             on_click:
               - script.execute: wk_settings_show
               - lvgl.page.show: wk_page_settings
+        # Step buttons: first row = latitude (y 80), second row = longitude (y 160). The steps are
+        # -10, -1, -0.1, +0.1, +1, +10; holding a button repeats its step.
         - button:
             x: 6
+            y: 80
+            width: 48
+            height: 38
+            pad_all: 0
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "-10"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+            on_click:
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: -10
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: -10
+        - button:
+            x: 58
             y: 80
             width: 48
             height: 38
@@ -2056,8 +2894,14 @@ lvgl:
                   id: wk_location_change
                   lon: false
                   delta: -1
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: -1
         - button:
-            x: 58
+            x: 110
             y: 80
             width: 48
             height: 38
@@ -2075,46 +2919,14 @@ lvgl:
                   id: wk_location_change
                   lon: false
                   delta: -0.1
-        - button:
-            x: 110
-            y: 80
-            width: 48
-            height: 38
-            pad_all: 0
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "-0,01"
-                  text_font: wk_f13
-                  text_color: 0xF5F6FA
-            on_click:
+            # Holding the button repeats the step
+            on_long_press_repeat:
               - script.execute:
                   id: wk_location_change
                   lon: false
-                  delta: -0.01
+                  delta: -0.1
         - button:
             x: 162
-            y: 80
-            width: 48
-            height: 38
-            pad_all: 0
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "+0,01"
-                  text_font: wk_f13
-                  text_color: 0xF5F6FA
-            on_click:
-              - script.execute:
-                  id: wk_location_change
-                  lon: false
-                  delta: 0.01
-        - button:
-            x: 214
             y: 80
             width: 48
             height: 38
@@ -2132,8 +2944,14 @@ lvgl:
                   id: wk_location_change
                   lon: false
                   delta: 0.1
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: 0.1
         - button:
-            x: 266
+            x: 214
             y: 80
             width: 48
             height: 38
@@ -2151,8 +2969,64 @@ lvgl:
                   id: wk_location_change
                   lon: false
                   delta: 1
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: 1
+        - button:
+            x: 266
+            y: 80
+            width: 48
+            height: 38
+            pad_all: 0
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "+10"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+            on_click:
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: 10
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: false
+                  delta: 10
         - button:
             x: 6
+            y: 160
+            width: 48
+            height: 38
+            pad_all: 0
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "-10"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+            on_click:
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: -10
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: -10
+        - button:
+            x: 58
             y: 160
             width: 48
             height: 38
@@ -2170,8 +3044,14 @@ lvgl:
                   id: wk_location_change
                   lon: true
                   delta: -1
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: -1
         - button:
-            x: 58
+            x: 110
             y: 160
             width: 48
             height: 38
@@ -2189,46 +3069,14 @@ lvgl:
                   id: wk_location_change
                   lon: true
                   delta: -0.1
-        - button:
-            x: 110
-            y: 160
-            width: 48
-            height: 38
-            pad_all: 0
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "-0,01"
-                  text_font: wk_f13
-                  text_color: 0xF5F6FA
-            on_click:
+            # Holding the button repeats the step
+            on_long_press_repeat:
               - script.execute:
                   id: wk_location_change
                   lon: true
-                  delta: -0.01
+                  delta: -0.1
         - button:
             x: 162
-            y: 160
-            width: 48
-            height: 38
-            pad_all: 0
-            bg_color: 0x252A36
-            shadow_width: 0
-            widgets:
-              - label:
-                  align: CENTER
-                  text: "+0,01"
-                  text_font: wk_f13
-                  text_color: 0xF5F6FA
-            on_click:
-              - script.execute:
-                  id: wk_location_change
-                  lon: true
-                  delta: 0.01
-        - button:
-            x: 214
             y: 160
             width: 48
             height: 38
@@ -2246,8 +3094,14 @@ lvgl:
                   id: wk_location_change
                   lon: true
                   delta: 0.1
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: 0.1
         - button:
-            x: 266
+            x: 214
             y: 160
             width: 48
             height: 38
@@ -2265,7 +3119,43 @@ lvgl:
                   id: wk_location_change
                   lon: true
                   delta: 1
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: 1
+        - button:
+            x: 266
+            y: 160
+            width: 48
+            height: 38
+            pad_all: 0
+            bg_color: 0x252A36
+            shadow_width: 0
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "+10"
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+            on_click:
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: 10
+            # Holding the button repeats the step
+            on_long_press_repeat:
+              - script.execute:
+                  id: wk_location_change
+                  lon: true
+                  delta: 10
 
+    #
+    # Alarm editor
+    #
+    # One slot at a time, "Seite" switches between the three slots
+    #
     - id: wk_page_edit
       bg_color: 0x111319
       pad_all: 0
@@ -2475,6 +3365,11 @@ lvgl:
                   d[id(wk_sel)]->make_call().select_next(true).perform();
               - script.execute: wk_edited
 
+    #
+    # Alarm
+    #
+    # Big snooze button, stop needs a long press so a sleepy tap cannot end the alarm
+    #
     - id: wk_page_ring
       bg_color: 0x111319
       pad_all: 0
@@ -2579,6 +3474,11 @@ lvgl:
             on_long_press:
               - script.execute: wk_stop
 
+    #
+    # Radio
+    #
+    # Station, title, controls, volume and sleep timer
+    #
     - id: wk_page_radio
       bg_color: 0x111319
       pad_all: 0

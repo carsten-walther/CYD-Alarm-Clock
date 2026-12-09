@@ -11,7 +11,7 @@ Ein Wecker mit Internetradio für das „Cheap Yellow Display“ (Sunton ESP32-2
 - Schlummerfunktion
 - Internetradio mit Schlaftimer
 - Wetteranzeige (Open-Meteo)
-- Rote Nachtansicht und Standby mit überblendenden Bildern
+- Rote Nachtansicht und Standby-Szene mit Sonne, Mond, Sternen und Vögeln
 - Einbindung in Home Assistant
 
 ## Hauptbildschirm
@@ -64,9 +64,7 @@ Während des Schlummerns beendet langes Drücken auf den Hauptbildschirm den Ala
 
 Während das Radio läuft, wird das Wetter nicht aktualisiert.
 
-### Sender pflegen
-
-Die Liste steht in `CYD-Alarm-Clock.yaml` unter `wk_stations`, eine Zeile pro Sender im Format `Name|URL`. Unterstützt werden direkte **MP3-Streams über `http://`**. HTTPS, AAC, OGG, HLS und Playlist-Dateien funktionieren nicht. Nach Änderungen neu flashen.
+Die Senderliste wird in Home Assistant gepflegt, siehe [Radiosender pflegen](#radiosender-pflegen).
 
 ## Nachtansicht
 
@@ -80,19 +78,35 @@ Zwischen „Nacht ab“ und „Nacht bis“ (Standard 22 bis 6 Uhr) zeigt der We
 
 ## Standby
 
-Nach 3 Minuten ohne Eingabe zeigt der Standby eine Berglandschaft, deren Himmel dem echten Sonnenstand am eingestellten Standort folgt. Unten rechts bleibt die Uhrzeit sichtbar. Ein Tippen führt zurück zur Uhr. Während Sonnenaufgang, Alarm und Schlummern gibt es keinen Standby.
+![Standby](docs/imgs/03-standby.png)
+
+Nach 3 Minuten ohne Eingabe zeigt der Standby eine Berglandschaft, deren Himmel dem echten Sonnenstand am eingestellten Standort folgt. Unten rechts bleibt die Uhrzeit sichtbar. Ein Tippen führt zurück zur Uhr. Während Sonnenaufgang, Alarm und Schlummern gibt es keinen Standby. In den Einstellungen lässt sich die Szene mit **Standby-Szene** abschalten.
 
 - **Sonne:** geht hinter den Bergen auf, zieht über den Himmel und geht wieder unter. Auf- und Untergang werden aus Standort und Datum berechnet. Im Winter ist der Bogen flacher, nahe am Horizont wird die Sonne orange.
 - **Mond:** zieht nachts auf demselben Weg.
-- **Himmel:** Farbverlauf von Nachtblau über Dämmerung bis Tagblau, die Berge werden nachts dunkler.
+- **Himmel:** Farbverlauf von Nachtblau über Dämmerung bis Tagblau.
+- **Berge:** drei Bergketten, die nicht als Bild gespeichert, sondern im Code gezeichnet werden. Tagsüber sind sie blaugrau, nachts dunkelblau. Bei Sonnenauf- und -untergang nehmen sie die Farbe des Himmels am Horizont an, die hinteren Ketten am stärksten.
 - **Sterne:** kommen mit der Dämmerung heraus, vereinzelt funkelt einer.
-- **Vögel:** tagsüber kommt nach einer zufälligen Pause von 10 Sekunden bis 7 Minuten ein Schwarm von 1 bis 7 Vögeln vorbei. Jeder Vogel hat eigene Höhe, Geschwindigkeit und Flügelschlag.
+- **Vögel:** tagsüber (Sonne mehr als 1° über dem Horizont) kommt nach einer zufälligen Pause von 10 Sekunden bis 7 Minuten ein Schwarm von 1 bis 7 Vögeln vorbei. Jeder Vogel hat eigene Höhe, Geschwindigkeit und Flügelschlag. Im Winter gibt es sie nur zwischen etwa 8:30 und 15:30 Uhr. Zum Testen öffnet die Taste **Vogelflug Test** (Home Assistant, Bereich Diagnose) die Szene und schickt sofort einen Schwarm los, unabhängig von der Tageszeit.
 
-Die Szene steckt in `scene.h`, das Bergbild ist `images/berge.png` (320 Pixel breit, mit Transparenz).
+Die Szene steckt in `scene.h`. Dort stehen auch die Höhenprofile der Berge und die Farben (`DAY`, `NIGHT`, `HAZE` in `scene::update`).
 
 ## Bildschirm drehen
 
 In den Einstellungen (Seite 3) dreht "Bildschirm drehen" Anzeige und Touch um 180 Grad, zum Beispiel wenn das USB-Kabel auf der anderen Seite sitzen soll. Die Einstellung bleibt nach einem Neustart erhalten. Die Drehung übernimmt der Display-Controller selbst, sie kostet keinen Arbeitsspeicher.
+
+## Radiosender pflegen
+
+Die Senderliste steckt nicht mehr fest in der YAML-Datei. Für acht Plätze gibt es in Home Assistant je zwei Konfigurationsfelder:
+
+- **Sender 1 Name** bis **Sender 8 Name** (bis 24 Zeichen)
+- **Sender 1 URL** bis **Sender 8 URL** (bis 255 Zeichen)
+
+Eine Änderung wirkt innerhalb einer Sekunde auf dem Radio-Screen. Plätze ohne URL werden übersprungen, ein Platz ohne Namen heißt "Sender n". Sind alle URLs leer, zeigt das Radio "Kein Sender" und startet nichts.
+
+- Es funktionieren nur `http://`-Adressen (MP3-Streams). TLS passt nicht neben den Audio-Decoder.
+- Die Werte liegen im Flash des Geräts. Die vier Sender in der YAML (`initial_value`) sind nur die Vorbelegung beim ersten Start. Spätere Änderungen dort wirken erst, wenn die Werte in Home Assistant geleert oder das Gerät frisch geflasht wird.
+- Die Felder lassen sich auch über die Weboberfläche von ESPHome ändern, falls diese aktiviert ist, und über Automationen setzen (`text.set_value`).
 
 ## Einstellungen
 
@@ -100,23 +114,21 @@ In den Einstellungen (Seite 3) dreht "Bildschirm drehen" Anzeige und Touch um 18
 |---|---|---|
 | ![Einstellungen 1](docs/imgs/06-einstellungen-1.png) | ![Einstellungen 2](docs/imgs/07-einstellungen-2.png) | ![Einstellungen 3](docs/imgs/08-einstellungen-3.png) |
 
-Mit **Seite** blätterst du weiter. Auf Seite 3 öffnet **Standort für das Wetter** die Eingabe von Breiten- und Längengrad:
-
-![Standort](docs/imgs/09-standort.png)
+Mit **Seite** blätterst du weiter. Auf Seite 3 öffnet **Standort** die Eingabe von Breiten- und Längengrad. Er bestimmt Wetter, Sonnenstand und damit die Standby-Szene. Pro Zeile gibt es die Schritte **-10, -1, -0,1, +0,1, +1, +10**. Eine gehaltene Taste wiederholt ihren Schritt etwa zehnmal pro Sekunde.
 
 | Einstellung | Standard |
 |---|---|
-| Standby-Bilder | An |
+| Standby-Szene | An |
 | Standby-Helligkeit | 40 % |
 | Standby nach | 3 min |
-| Bildwechsel | 30 s |
 | Wetteranzeige | An |
 | Schlummerzeit | 9 min |
 | Lautstärke (Weckton) | 70 % |
 | Sonnenaufgang | 15 min |
 | Nacht ab / bis | 22 / 6 Uhr |
 | Nacht-Helligkeit | 20 % |
-| Standort für das Wetter | 51,05 / 13,74 |
+| Bildschirm drehen | Aus |
+| Standort | 51,05 / 13,74 |
 
 Wecker, Einstellungen und Standort schließen sich nach 30 Sekunden ohne Eingabe, das Radio nur nachts. Alle Werte bleiben nach einem Neustart erhalten.
 
@@ -129,6 +141,7 @@ Der Wecker wird als ESPHome-Gerät eingebunden und stellt bereit:
 - **Wecker klingelt** (Binärsensor, z. B. für Licht-Automationen)
 - Mediaplayer **Radio**
 - die Einstellungen und den Standort (Bereich Konfiguration)
+- die acht Radiosender als Name und URL (Bereich Konfiguration)
 
 Die Uhrzeit holt sich der Wecker zuerst von Home Assistant, solange die API-Verbindung steht; ist sie nicht verbunden, läuft er über sntp weiter. Der Wecker funktioniert auch ohne Home Assistant. Für Uhrzeit, Wetter und Radio braucht er eine Internetverbindung.
 
@@ -141,7 +154,7 @@ CYD-Alarm-Clock/
 ├── CYD-Alarm-Clock.yaml   # hardware, Wi-Fi, weather, screens, alarm logic, radio
 ├── secrets.yaml           # your credentials (not part of the project)
 ├── components/            # dac_speaker, icy_info
-├── images/                # standby pictures
+├── scene.h                # standby scene (sky, sun, moon, mountains, birds)
 ├── sounds/                # alarm tone
 └── docs/imgs/             # screenshots for this file
 ```
