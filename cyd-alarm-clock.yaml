@@ -47,12 +47,10 @@ substitutions:
   #
   # Ambient light
   #
-  # Voltage of the LDR in the dark and in bright light. The display is dimmed in
-  # between; the order decides nothing, so this works for either polarity of the
-  # sensor. Read both values from the "Umgebungslicht" entity (cover the sensor
-  # for the dark value, hold a lamp to it for the bright one) and enter them here.
-  AMBIENT_DARK: "1.50"
-  AMBIENT_BRIGHT: "0.20"
+  # The range of the light sensor is learned: the lowest and the highest voltage it has seen
+  # (kept over restarts). These are only the starting values for the first days.
+  AMBIENT_SEED_LOW: "0.20"
+  AMBIENT_SEED_HIGH: "1.50"
   # Smallest share of the brightness that is left in the dark (0.25 = a quarter)
   AMBIENT_MIN: "0.25"
 
@@ -402,6 +400,26 @@ globals:
   - id: wk_ambient_used
     type: float
     initial_value: "1.0"
+  # Learned voltage range of the light sensor. The working values live in RAM and are saved
+  # once an hour, so the flash is not written on every reading.
+  - id: wk_ldr_lo
+    type: float
+    initial_value: "${AMBIENT_SEED_LOW}"
+  - id: wk_ldr_hi
+    type: float
+    initial_value: "${AMBIENT_SEED_HIGH}"
+  - id: wk_ldr_lo_saved
+    type: float
+    restore_value: true
+    initial_value: "${AMBIENT_SEED_LOW}"
+  - id: wk_ldr_hi_saved
+    type: float
+    restore_value: true
+    initial_value: "${AMBIENT_SEED_HIGH}"
+  # The saved range is loaded with the first reading
+  - id: wk_ldr_loaded
+    type: bool
+    initial_value: "false"
   # WMO weather code of the last weather response, -1 = unknown; drives the weather in the standby scene
   - id: wk_weather_code
     type: int
@@ -1791,6 +1809,18 @@ interval:
       - script.execute: wk_weather_fetch
 
   #
+  # Save the light sensor range
+  #
+  # Once an hour, not on every reading, to spare the flash
+  #
+  - interval: 60min
+    then:
+      - lambda: |-
+          if (!id(wk_ldr_loaded)) return;
+          id(wk_ldr_lo_saved) = id(wk_ldr_lo);
+          id(wk_ldr_hi_saved) = id(wk_ldr_hi);
+
+  #
   # Housekeeping
   #
   # Checked repeatedly, so the scene also appears when the night ends
@@ -2270,7 +2300,9 @@ sensor:
   #
   # Umgebungslicht
   #
-  # LDR of the CYD, raw voltage for the calibration (AMBIENT_DARK / AMBIENT_BRIGHT).
+  # LDR of the CYD, raw voltage. It calibrates itself: the lowest and highest voltage seen
+  # form the range, which slowly relaxes (about 8 % a day) so one odd reading does not stay
+  # forever. The switch "Sensor invertiert" says which end of the voltage is the bright one.
   # Averaged over about 30 s, so a passing shadow does not dim the display;
   # wk_ambient_apply reacts only to real changes. Shown in Home Assistant under
   # "Diagnose" of the device.
@@ -2289,17 +2321,31 @@ sensor:
           send_every: 5
     on_value:
       - lambda: |-
-          // 0 = dark, 1 = bright, linear between the two calibration voltages
-          const float dark = ${AMBIENT_DARK}, bright = ${AMBIENT_BRIGHT};
-          const float f = clamp((x - dark) / (bright - dark), 0.0f, 1.0f);
-          id(wk_ambient) = ${AMBIENT_MIN} + (1.0f - ${AMBIENT_MIN}) * f;
+          if (!id(wk_ldr_loaded)) {
+            id(wk_ldr_lo) = id(wk_ldr_lo_saved);
+            id(wk_ldr_hi) = id(wk_ldr_hi_saved);
+            id(wk_ldr_loaded) = true;
+          }
+          // Extend the learned range with this reading ...
+          float lo = std::min(id(wk_ldr_lo), x), hi = std::max(id(wk_ldr_hi), x);
+          // ... and let it relax towards the reading (about 8 % a day at one reading per 10 s)
+          lo += (x - lo) * 1.0e-5f;
+          hi += (x - hi) * 1.0e-5f;
+          id(wk_ldr_lo) = lo;
+          id(wk_ldr_hi) = hi;
+          // Position in the range: 0 = dark, 1 = bright. Without a usable range, the middle.
+          float f = hi - lo > 0.1f ? (x - lo) / (hi - lo) : 0.5f;
+          if (id(wk_ldr_inverted).state) f = 1.0f - f;
+          f = clamp(f, 0.0f, 1.0f);
+          // Gentle curve: the eye notices changes in the dark more than in the light
+          id(wk_ambient) = ${AMBIENT_MIN} + (1.0f - ${AMBIENT_MIN}) * powf(f, 0.6f);
           id(wk_ambient_pct).publish_state(f * 100.0f);
       - script.execute: wk_ambient_apply
 
   #
   # Umgebungshelligkeit
   #
-  # The same reading as a percentage (0 = dark, 100 = bright) after the calibration,
+  # The same reading as a percentage (0 = dark, 100 = bright) of the learned range,
   # for dashboards and automations. Filled by the LDR sensor above.
   #
   - platform: template
@@ -2417,6 +2463,20 @@ button:
           id: wk_scene
           force: true
 
+  #
+  # Lichtsensor zurücksetzen
+  #
+  # Forgets the learned range of the light sensor, e.g. after moving the clock to another room
+  #
+  - platform: template
+    name: "Lichtsensor zurücksetzen"
+    entity_category: diagnostic
+    on_press:
+      - lambda: |-
+          id(wk_ldr_lo) = id(wk_ldr_lo_saved) = ${AMBIENT_SEED_LOW};
+          id(wk_ldr_hi) = id(wk_ldr_hi_saved) = ${AMBIENT_SEED_HIGH};
+          id(wk_ldr_loaded) = true;
+
 #
 # Shared shape of the 3 alarm slots' on/off switch. ESPHome ignores
 # top-level keys starting with "." - this one exists solely to carry
@@ -2480,6 +2540,19 @@ switch:
   - platform: template
     id: wk_flip
     name: "Bildschirm drehen"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  #
+  # Sensor invertiert
+  #
+  # Which end of the light sensor voltage is bright. Off: more voltage = brighter. If the display
+  # gets dimmer when the room gets brighter, turn this on.
+  #
+  - platform: template
+    id: wk_ldr_inverted
+    name: "Sensor invertiert"
     entity_category: config
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
