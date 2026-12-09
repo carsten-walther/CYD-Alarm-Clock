@@ -1876,6 +1876,8 @@ interval:
               return id(wk_standby_ok) && !id(wk_page_standby)->is_showing() && !id(wk_page_ota)->is_showing() &&
                      lv_display_get_inactive_time(nullptr) >= (uint32_t) id(wk_standby_min).state * 60000;
           then:
+            # A weather picked with the test button is over once the clock was in use: back to the real weather
+            - lambda: 'id(wk_weather_test) = -1;'
             - lvgl.page.show: wk_page_standby
             - script.execute: wk_show
             - script.execute:
