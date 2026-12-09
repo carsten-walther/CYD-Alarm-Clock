@@ -50,6 +50,8 @@ Ein Wecker mit „Einmal“ schaltet sich nach dem Auslösen selbst aus. Jeder W
 
 ![Alarm](docs/imgs/10-alarm.png)
 
+Der Weckton lässt sich in den Einstellungen (Seite 3, **Alarmton**) wählen: **Bedside**, **Beep** (Standard), **Generic** oder **Stardust**. Der gewählte Ton läuft bis zum Ende und wird dann nach einer kurzen Pause wiederholt. In Home Assistant heißt die Auswahl **Alarmton** (Bereich Konfiguration). Zum Anhören taugt **Wecker Test**.
+
 1. **Vor der Weckzeit** wird das Display langsam heller (Sonnenaufgang, Standard 15 Minuten).
 2. **Beim Alarm** läuft der Weckton. Die Lautstärke steigt innerhalb einer Minute auf den eingestellten Wert, die RGB-LED wird im selben Zeitraum warmweiß heller. Ein laufendes Radio wird beendet.
 3. **Schlummern** unterbricht den Alarm für die eingestellte Zeit (Standard 9 Minuten).
@@ -98,13 +100,13 @@ Die Szene steckt in `scene.h`. Dort stehen auch die Höhenprofile der Berge und 
 
 ## Helligkeit
 
-Der Lichtsensor des Boards (LDR) passt die Displayhelligkeit an die Umgebung an. Der Schalter **Auto-Helligkeit** (Einstellungen, Seite 3, standardmäßig an) wirkt zusätzlich zu den Helligkeiten von Standby und Nacht: Sie bleiben die Obergrenze, die Umgebung dimmt sie bis auf 25 % herunter (`AMBIENT_MIN`).
+Der Lichtsensor des Boards (LDR) passt die Displayhelligkeit an die Umgebung an. Der Schalter **Auto-Helligkeit** (Einstellungen, Seite 3, standardmäßig an) bestimmt die Helligkeit allein nach der Umgebung, von 25 % im Dunkeln (`AMBIENT_MIN`) bis 100 % im Hellen. **Standby-Helligkeit** und **Nacht-Helligkeit** gelten nur bei ausgeschalteter Auto-Helligkeit; mit ihr zeigen die beiden Zeilen in den Einstellungen „Auto“ und lassen sich nicht ändern. Alarm und Sonnenaufgang sind davon ausgenommen: Der Alarm ist immer voll hell, der Sonnenaufgang steigt von der Nacht-Helligkeit aus.
 
-- **Selbstkalibrierung:** Der Wecker merkt sich die niedrigste und höchste Sensorspannung und zieht diesen Bereich langsam zurück (etwa 8 % pro Tag), damit ein einmaliger Ausreißer nicht ewig bleibt. Der gelernte Bereich wird stündlich im Flash gesichert. Die Startwerte `AMBIENT_SEED_LOW` und `AMBIENT_SEED_HIGH` gelten nur für die ersten Tage. Nach einem Tag mit hellem Tag und dunkler Nacht ist die Kalibrierung brauchbar.
+- **Selbstkalibrierung:** Der Wecker merkt sich die niedrigste und höchste Sensorspannung und zieht diesen Bereich langsam zurück (etwa 8 % pro Tag), damit ein einmaliger Ausreißer nicht ewig bleibt. Der gelernte Bereich wird stündlich im Flash gesichert. Der Bereich startet mit den Werten `AMBIENT_SEED_LOW` und `AMBIENT_SEED_HIGH` (0,14 V dunkel, 1,45 V hell) und weitet sich aus, wenn der Sensor mehr sieht. Ein gespeicherter Bereich, der schmaler ist als `AMBIENT_MIN_SPAN` (0,05 V), gilt als leer und wird durch die Startwerte ersetzt. Nach einem Tag mit hellem Tag und dunkler Nacht ist die Kalibrierung brauchbar.
 - **Kurve:** Die Helligkeit folgt dem Licht nicht linear, sondern über eine sanfte Kurve, damit die Dämmerung natürlich wirkt.
 - **Sensor invertiert:** Wird das Display dunkler, wenn es im Raum heller wird, den Schalter einschalten (Home Assistant, Bereich Konfiguration).
 - **Lichtsensor zurücksetzen:** Die Taste (Bereich Diagnose) setzt den gelernten Bereich auf die Startwerte zurück, zum Beispiel nach einem Umzug in einen anderen Raum.
-- **Home Assistant:** **Umgebungslicht** zeigt die Rohspannung, **Umgebungshelligkeit** die Position im gelernten Bereich in Prozent (beide im Bereich Diagnose).
+- **Home Assistant:** **Umgebungslicht** zeigt die Rohspannung, **Umgebungshelligkeit** die Position im gelernten Bereich in Prozent (beide im Bereich Diagnose). **Lichtsensor Minimum** und **Lichtsensor Maximum** zeigen den gelernten Bereich, **Display Helligkeit** die tatsächlich eingestellte Helligkeit des Displays. Damit lässt sich prüfen, warum die Helligkeit so ist, wie sie ist.
 
 Flackert das Display durch das eigene Backlight, hilft ein höheres `AMBIENT_MIN`.
 
@@ -155,7 +157,22 @@ Mit **Seite** blätterst du weiter. Auf Seite 3 öffnet **Standort** die Eingabe
 | Auto-Helligkeit | An |
 | Bildschirm drehen | Aus |
 | WLAN | An |
+| Alarmton | Beep |
 | Standort | 51,05 / 13,74 |
+
+Die vierte und letzte Seite zeigt technische Informationen und lässt sich nicht ändern. Sie wird alle 2 Sekunden aktualisiert:
+
+| Zeile | Inhalt |
+|---|---|
+| Firmware | Version aus der YAML (`version`) |
+| Autor | Autor aus der YAML (`author_name`) |
+| Build | Datum und Uhrzeit des Kompilierens |
+| ESPHome | Version von ESPHome, mit der gebaut wurde |
+| IP-Adresse | IPv4-Adresse im WLAN |
+| WLAN | Netzwerkname und Signalstärke, sonst „nicht verbunden“ oder „aus“ |
+| MAC-Adresse | MAC des Boards |
+| Betriebszeit | Zeit seit dem letzten Start (Tage, Stunden:Minuten:Sekunden) |
+| Speicher | Freier interner RAM, dahinter der niedrigste Wert seit dem Start |
 
 Wecker, Einstellungen, Standort und Uhrzeit schließen sich nach 30 Sekunden ohne Eingabe, das Radio nur nachts. Alle Werte bleiben nach einem Neustart erhalten.
 
@@ -169,6 +186,7 @@ Der Wecker wird als ESPHome-Gerät eingebunden und stellt bereit:
 - Mediaplayer **Radio**
 - die Einstellungen und den Standort (Bereich Konfiguration), darunter die Schalter **Auto-Helligkeit**, **WLAN** und **Sensor invertiert**
 - **Umgebungslicht** und **Umgebungshelligkeit** (Sensoren, Bereich Diagnose)
+- die Infos der letzten Einstellungsseite als Diagnose-Entitäten: **Firmware**, **Autor**, **Build**, **ESPHome Version**, **IP-Adresse**, **WLAN Name**, **WLAN Signal**, **MAC-Adresse**, **Betriebszeit**, **Freier Speicher** und **Freier Speicher Minimum**
 - die acht Radiosender als Name und URL (Bereich Konfiguration)
 
 Die Uhrzeit holt sich der Wecker zuerst von Home Assistant, solange die API-Verbindung steht; ist sie nicht verbunden, läuft er über sntp weiter. Der Wecker funktioniert auch ohne Home Assistant. Für Uhrzeit, Wetter und Radio braucht er eine Internetverbindung, es sei denn, das WLAN ist aus und die Uhrzeit wird von Hand gestellt.
@@ -179,7 +197,7 @@ Bei einem Update über WLAN (OTA) zeigt das Display einen Fortschrittsbalken mit
 
 ## Installation
 
-Voraussetzung ist ESPHome 2026.11.0 oder neuer. Die YAML-Datei ist in Abschnitte mit Kopfzeilen und Links zur ESPHome-Dokumentation gegliedert; alle Pins und die Startwerte des Lichtsensors stehen oben unter `substitutions`.
+Voraussetzung ist ESPHome 2026.11.0 oder neuer. Die YAML-Datei ist in Abschnitte mit Kopfzeilen und Links zur ESPHome-Dokumentation gegliedert; alle Pins und die Parameter des Lichtsensors stehen oben unter `substitutions`.
 
 ```
 CYD-Alarm-Clock/
@@ -187,7 +205,7 @@ CYD-Alarm-Clock/
 ├── secrets.yaml           # your credentials (not part of the project)
 ├── components/            # dac_speaker, icy_info
 ├── scene.h                # standby scene (sky, sun, moon, mountains, birds, weather)
-├── sounds/                # alarm tone
+├── sounds/                # alarm tones (alarm-bedside, alarm-beep, alarm-generic, alarm-stardust)
 └── docs/imgs/             # screenshots for this file
 ```
 

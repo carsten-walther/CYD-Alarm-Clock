@@ -48,9 +48,12 @@ substitutions:
   # Ambient light
   #
   # The range of the light sensor is learned: the lowest and the highest voltage it has seen
-  # (kept over restarts). These are only the starting values for the first days.
-  AMBIENT_SEED_LOW: "0.20"
-  AMBIENT_SEED_HIGH: "1.50"
+  # (kept over restarts). It starts with the values below (measured: dark 0.14 V, bright 1.45 V)
+  # and widens as the sensor sees more. A saved range narrower than the minimum span (in volts)
+  # counts as empty and is replaced by the starting values.
+  AMBIENT_SEED_LOW: "0.14"
+  AMBIENT_SEED_HIGH: "1.45"
+  AMBIENT_MIN_SPAN: "0.05"
   # Smallest share of the brightness that is left in the dark (0.25 = a quarter)
   AMBIENT_MIN: "0.25"
 
@@ -86,11 +89,24 @@ esphome:
   includes:
     - scene.h
 
-  # The DS1307 keeps the time while the clock is off; read it at boot, before any network time
+  # The DS1307 keeps the time while the clock is off; read it at boot, before any network time.
+  # The constant diagnostic texts (firmware, author, build, ESPHome version) are published here once.
   on_boot:
     priority: -100
     then:
       - ds1307.read_time:
+      - text_sensor.template.publish:
+          id: wk_ts_firmware
+          state: "${version}"
+      - text_sensor.template.publish:
+          id: wk_ts_author
+          state: "${author_name}"
+      - text_sensor.template.publish:
+          id: wk_ts_build
+          state: !lambda 'return std::string(__DATE__ " " __TIME__);'
+      - text_sensor.template.publish:
+          id: wk_ts_esphome
+          state: !lambda 'return std::string(ESPHOME_VERSION);'
 
 #
 # https://esphome.io/components/esp32
@@ -310,7 +326,7 @@ logger:
   # DEBUG shows the weather requests, the radio stream and the scene while the
   # clock is being tuned. WARN is enough for normal operation: it logs only
   # problems, and the logging itself costs main loop time on this board.
-  level: WARN
+  level: DEBUG
 
 #
 # https://esphome.io/components/debug
@@ -402,20 +418,21 @@ globals:
     initial_value: "1.0"
   # Learned voltage range of the light sensor. The working values live in RAM and are saved
   # once an hour, so the flash is not written on every reading.
+  # An empty range (high not above low) means: not learned yet
   - id: wk_ldr_lo
     type: float
-    initial_value: "${AMBIENT_SEED_LOW}"
+    initial_value: "0"
   - id: wk_ldr_hi
     type: float
-    initial_value: "${AMBIENT_SEED_HIGH}"
-  - id: wk_ldr_lo_saved
+    initial_value: "0"
+  - id: wk_ldr_min_saved
     type: float
     restore_value: true
-    initial_value: "${AMBIENT_SEED_LOW}"
-  - id: wk_ldr_hi_saved
+    initial_value: "0"
+  - id: wk_ldr_max_saved
     type: float
     restore_value: true
-    initial_value: "${AMBIENT_SEED_HIGH}"
+    initial_value: "0"
   # The saved range is loaded with the first reading
   - id: wk_ldr_loaded
     type: bool
@@ -644,9 +661,16 @@ media_player:
     name: Radio
     volume_initial: 50%
     buffer_size: 16384    # the default of 1 MB needs PSRAM
+    # The four alarm tones; the order matches the options of the select "Alarmton"
     files:
-      - id: wk_beep
-        file: sounds/alarm.mp3
+      - id: wk_tone_bedside
+        file: sounds/alarm-bedside.mp3
+      - id: wk_tone_beep
+        file: sounds/alarm-beep.mp3
+      - id: wk_tone_generic
+        file: sounds/alarm-generic.mp3
+      - id: wk_tone_stardust
+        file: sounds/alarm-stardust.mp3
     announcement_pipeline:
       speaker: wk_speaker
       format: MP3
@@ -848,19 +872,17 @@ script:
           // No scene at night, during sunrise, alarm or snooze
           id(wk_standby_ok) = id(wk_standby_on).state && !night && !sunrise && !snoozing && !id(wk_ringing);
 
-          // Target backlight level: full while ringing, rising during the sunrise ramp, dim at night,
-          // the standby level while the scene is showing
+          // Target backlight level: full while ringing, rising during the sunrise ramp. Otherwise, with
+          // automatic brightness on, the ambient light alone decides (the night and standby levels
+          // below are not used); with it off, dim at night, or the standby level while the scene shows.
           const float night_level = id(wk_night_bright).state / 100.0f;
+          const bool automatic = id(wk_auto_bright).state;
           float level = 1.0f;
           if (id(wk_ringing)) level = 1.0f;
           else if (sunrise) level = night_level + (1.0f - night_level) * p;
+          else if (automatic) level = std::max(0.03f, id(wk_ambient));   // a floor keeps the panel from going fully dark
           else if (night) level = night_level;
           else if (id(wk_standby_ok) && id(wk_page_standby)->is_showing()) level = id(wk_standby_bright).state / 100.0f;
-          // Ambient light scales the level (not while ringing or during the sunrise ramp,
-          // those must stay bright). A floor keeps the panel from going fully dark.
-          if (id(wk_auto_bright).state && !id(wk_ringing) && !sunrise) {
-            level = std::max(0.03f, level * id(wk_ambient));
-          }
           id(wk_ambient_used) = id(wk_ambient);
           // Always fade, never jump: 2 s down, 1.5 s up. Only act on a new target,
           // so the minute tick cannot cut a running fade short.
@@ -1386,12 +1408,13 @@ script:
       - lambda: |-
           // One entry per setting; the order defines the pages (five rows each). Each entry has either a
           // number (shown as - value +) or a switch (shown as one toggle button), the other one is nullptr.
-          // When settings are added, change the counts here, in wk_settings_change ("i >= 13") and in the
+          // When settings are added, change the counts here, in wk_settings_change ("i >= 14") and in the
           // page count of the "Seite" button.
-          static const char *const NAMES[] = {"Standby-Szene", "Standby-Helligkeit", "Standby nach", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit", "Auto-Helligkeit", "Bildschirm drehen", "WLAN"};
-          static const char *const UNITS[] = {"", " %", " min", "", " min", " %", " min", " Uhr", " Uhr", " %", "", "", ""};
-          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr, nullptr, nullptr};
-          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_auto_bright), id(wk_flip), id(wk_wifi_on)};
+          static const char *const NAMES[] = {"Standby-Szene", "Standby-Helligkeit", "Standby nach", "Wetteranzeige", "Schlummerzeit", "Lautstärke", "Sonnenaufgang", "Nacht ab", "Nacht bis", "Nacht-Helligkeit", "Auto-Helligkeit", "Bildschirm drehen", "WLAN", "Alarmton"};
+          static const char *const UNITS[] = {"", " %", " min", "", " min", " %", " min", " Uhr", " Uhr", " %", "", "", "", ""};
+          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr, nullptr, nullptr, nullptr};
+          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_auto_bright), id(wk_flip), id(wk_wifi_on), nullptr};
+          esphome::select::Select *sel[] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_alarm_sound)};
           lv_obj_t *names[] = {id(wk_set_name_0), id(wk_set_name_1), id(wk_set_name_2), id(wk_set_name_3), id(wk_set_name_4)};
           lv_obj_t *values[] = {id(wk_set_value_0), id(wk_set_value_1), id(wk_set_value_2), id(wk_set_value_3), id(wk_set_value_4)};
           lv_obj_t *rows[] = {id(wk_set_row_0), id(wk_set_row_1), id(wk_set_row_2), id(wk_set_row_3), id(wk_set_row_4)};
@@ -1401,7 +1424,7 @@ script:
           lv_obj_t *states[] = {id(wk_set_state_0), id(wk_set_state_1), id(wk_set_state_2), id(wk_set_state_3), id(wk_set_state_4)};
           for (int r = 0; r < 5; r++) {
             const int i = id(wk_set_page) * 5 + r;
-            if (i >= 13) { lv_obj_set_hidden(rows[r], true); continue; }
+            if (i >= 14) { lv_obj_set_hidden(rows[r], true); continue; }
             lv_obj_set_hidden(rows[r], false);
             lv_label_set_text(names[r], NAMES[i]);
             const bool toggle = sw[i] != nullptr;
@@ -1423,14 +1446,68 @@ script:
               lv_obj_set_style_bg_color(toggles[r], lv_color_hex(color), 0);
             } else {
               lv_obj_set_hidden(toggles[r], true);
-              lv_label_set_text(values[r], str_sprintf("%.0f%s", num[i]->state, UNITS[i]).c_str());
+              // The standby and night brightness only act with automatic brightness off
+              const bool unused = (i == 1 || i == 9) && id(wk_auto_bright).state;
+              if (sel[i] != nullptr) lv_label_set_text(values[r], sel[i]->current_option().c_str());
+              else if (unused) lv_label_set_text(values[r], "Auto");
+              else lv_label_set_text(values[r], str_sprintf("%.0f%s", num[i]->state, UNITS[i]).c_str());
+              lv_obj_set_style_text_color(values[r], lv_color_hex(unused ? 0x6B7280 : 0xF5F6FA), 0);
             }
           }
           // The location and time buttons sit below the rows of the last page
           const bool last_page = id(wk_set_page) == 2;
           lv_obj_set_hidden(id(wk_btn_location), !last_page);
           lv_obj_set_hidden(id(wk_btn_time), !last_page);
-          lv_label_set_text(id(wk_set_title), str_sprintf("Einstellungen %d/3", id(wk_set_page) + 1).c_str());
+          lv_label_set_text(id(wk_set_title), str_sprintf("Einstellungen %d/4", id(wk_set_page) + 1).c_str());
+          // The last page has no rows but the technical info
+          lv_obj_set_hidden(id(wk_tech_box), id(wk_set_page) != 3);
+          if (id(wk_set_page) == 3) id(wk_tech_show).execute();
+
+  #
+  # Technical info: redraw
+  #
+  # Fills the last settings page: firmware, author, network and memory. Called when the page opens and
+  # every 2 seconds while it is showing.
+  #
+  - id: wk_tech_show
+    then:
+      - lambda: |-
+          char buf[64];
+          // Firmware version and build (the build time is that of this compilation)
+          lv_label_set_text(id(wk_tech_val_0), "${version}");
+          lv_label_set_text(id(wk_tech_val_1), "${author_name}");
+          lv_label_set_text(id(wk_tech_val_2), __DATE__ " " __TIME__);
+          lv_label_set_text(id(wk_tech_val_3), ESPHOME_VERSION);
+          // First IPv4 address of the station interface
+          std::string ip = "-";
+          for (auto &addr : wifi::global_wifi_component->wifi_sta_ip_addresses()) {
+            if (addr.is_ip4()) {
+              char ip_buf[network::IP_ADDRESS_BUFFER_SIZE];
+              ip = addr.str_to(ip_buf);
+              break;
+            }
+          }
+          lv_label_set_text(id(wk_tech_val_4), ip.c_str());
+          // Network name and signal strength
+          if (wifi::global_wifi_component->is_connected()) {
+            char ssid_buf[wifi::SSID_BUFFER_SIZE];
+            snprintf(buf, sizeof(buf), "%s (%d dBm)", wifi::global_wifi_component->wifi_ssid_to(ssid_buf),
+                     (int) wifi::global_wifi_component->wifi_rssi());
+          } else {
+            snprintf(buf, sizeof(buf), "%s", id(wk_wifi_on).state ? "nicht verbunden" : "aus");
+          }
+          lv_label_set_text(id(wk_tech_val_5), buf);
+          char mac_buf[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+          lv_label_set_text(id(wk_tech_val_6), get_mac_address_pretty_into_buffer(mac_buf));
+          // Uptime
+          const int64_t up = esp_timer_get_time() / 1000000;
+          snprintf(buf, sizeof(buf), "%d T %02d:%02d:%02d", (int) (up / 86400), (int) (up / 3600 % 24),
+                   (int) (up / 60 % 60), (int) (up % 60));
+          lv_label_set_text(id(wk_tech_val_7), buf);
+          // Free internal RAM now and the lowest value since boot
+          snprintf(buf, sizeof(buf), "%u kB (min. %u kB)", (unsigned) (esp_get_free_internal_heap_size() / 1024),
+                   (unsigned) (esp_get_minimum_free_heap_size() / 1024));
+          lv_label_set_text(id(wk_tech_val_8), buf);
 
   #
   # Settings: change a row
@@ -1443,22 +1520,33 @@ script:
       up: bool
     then:
       - lambda: |-
-          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr, nullptr, nullptr};
-          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_auto_bright), id(wk_flip), id(wk_wifi_on)};
+          esphome::number::Number *num[] = {nullptr, id(wk_standby_bright), id(wk_standby_min), nullptr, id(wk_snooze_min), id(wk_volume), id(wk_sunrise_min), id(wk_night_from), id(wk_night_to), id(wk_night_bright), nullptr, nullptr, nullptr, nullptr};
+          esphome::switch_::Switch *sw[] = {id(wk_standby_on), nullptr, nullptr, id(wk_weather_on), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_auto_bright), id(wk_flip), id(wk_wifi_on), nullptr};
+          esphome::select::Select *sel[] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, id(wk_alarm_sound)};
           const int i = id(wk_set_page) * 5 + row;
-          if (i >= 13) return;
+          if (i >= 14) return;
           if (sw[i] != nullptr) {
             // The weather needs the network: it can only be switched while Wi-Fi is connected
             if (i == 3 && !wifi::global_wifi_component->is_connected()) return;
             sw[i]->toggle();
             return;
           }
-          // The two clock hours wrap around, everything else stops at its limit
-          const bool wrap = i == 7 || i == 8;
-          auto call = num[i]->make_call();
-          if (up) call.number_increment(wrap);
-          else call.number_decrement(wrap);
-          call.perform();
+          // The standby and night brightness act only with automatic brightness off: no change meanwhile
+          if ((i == 1 || i == 9) && id(wk_auto_bright).state) return;
+          // A choice (the alarm tone) cycles through its options
+          if (sel[i] != nullptr) {
+            auto call = sel[i]->make_call();
+            if (up) call.select_next(true);
+            else call.select_previous(true);
+            call.perform();
+          } else {
+            // The two clock hours wrap around, everything else stops at its limit
+            const bool wrap = i == 7 || i == 8;
+            auto call = num[i]->make_call();
+            if (up) call.number_increment(wrap);
+            else call.number_decrement(wrap);
+            call.perform();
+          }
       - script.execute: wk_settings_show
       - script.execute: wk_edited_settings
 
@@ -1746,11 +1834,47 @@ script:
           condition:
             lambda: 'return id(wk_ringing);'
           then:
-            - media_player.speaker.play_on_device_media_file:
-                id: radio_player
-                media_file: wk_beep
-                announcement: true
-            - delay: 2500ms
+            # The chosen tone plays to its end, then a short pause; the longer tones need this
+            # (a fixed pause would cut them off)
+            - if:
+                condition:
+                  lambda: 'return id(wk_alarm_sound).active_index().value_or(1) == 0;'
+                then:
+                  - media_player.speaker.play_on_device_media_file:
+                      id: radio_player
+                      media_file: wk_tone_bedside
+                      announcement: true
+            - if:
+                condition:
+                  lambda: 'return id(wk_alarm_sound).active_index().value_or(1) == 1;'
+                then:
+                  - media_player.speaker.play_on_device_media_file:
+                      id: radio_player
+                      media_file: wk_tone_beep
+                      announcement: true
+            - if:
+                condition:
+                  lambda: 'return id(wk_alarm_sound).active_index().value_or(1) == 2;'
+                then:
+                  - media_player.speaker.play_on_device_media_file:
+                      id: radio_player
+                      media_file: wk_tone_generic
+                      announcement: true
+            - if:
+                condition:
+                  lambda: 'return id(wk_alarm_sound).active_index().value_or(1) == 3;'
+                then:
+                  - media_player.speaker.play_on_device_media_file:
+                      id: radio_player
+                      media_file: wk_tone_stardust
+                      announcement: true
+            # Give the player time to start before asking whether it is idle
+            - delay: 300ms
+            - wait_until:
+                condition:
+                  media_player.is_idle: radio_player
+                timeout: 30s
+            - delay: 500ms
 
   #
   # Alarm tone: volume ramp
@@ -1785,6 +1909,17 @@ script:
 interval:
 
   #
+  # Technical info: refresh while the page is showing
+  #
+  - interval: 2s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(wk_page_settings)->is_showing() && id(wk_set_page) == 3;'
+          then:
+            - script.execute: wk_tech_show
+
+  #
   # Standby scene beat
   #
   # Standby scene: twinkling stars and flying birds need a steady beat
@@ -1817,8 +1952,8 @@ interval:
     then:
       - lambda: |-
           if (!id(wk_ldr_loaded)) return;
-          id(wk_ldr_lo_saved) = id(wk_ldr_lo);
-          id(wk_ldr_hi_saved) = id(wk_ldr_hi);
+          id(wk_ldr_min_saved) = id(wk_ldr_lo);
+          id(wk_ldr_max_saved) = id(wk_ldr_hi);
 
   #
   # Housekeeping
@@ -2315,7 +2450,7 @@ sensor:
     pin: ${PIN_LDR}
     attenuation: 12db
     update_interval: 2s
-    accuracy_decimals: 2
+    accuracy_decimals: 3
     entity_category: diagnostic
     filters:
       - sliding_window_moving_average:
@@ -2324,9 +2459,14 @@ sensor:
     on_value:
       - lambda: |-
           if (!id(wk_ldr_loaded)) {
-            id(wk_ldr_lo) = id(wk_ldr_lo_saved);
-            id(wk_ldr_hi) = id(wk_ldr_hi_saved);
+            id(wk_ldr_lo) = id(wk_ldr_min_saved);
+            id(wk_ldr_hi) = id(wk_ldr_max_saved);
             id(wk_ldr_loaded) = true;
+          }
+          // No usable range yet (first start, reset, or a saved range that never grew): the starting values
+          if (id(wk_ldr_hi) - id(wk_ldr_lo) < ${AMBIENT_MIN_SPAN}) {
+            id(wk_ldr_lo) = ${AMBIENT_SEED_LOW};
+            id(wk_ldr_hi) = ${AMBIENT_SEED_HIGH};
           }
           // Extend the learned range with this reading ...
           float lo = std::min(id(wk_ldr_lo), x), hi = std::max(id(wk_ldr_hi), x);
@@ -2335,13 +2475,15 @@ sensor:
           hi += (x - hi) * 1.0e-5f;
           id(wk_ldr_lo) = lo;
           id(wk_ldr_hi) = hi;
-          // Position in the range: 0 = dark, 1 = bright. Without a usable range, the middle.
-          float f = hi - lo > 0.1f ? (x - lo) / (hi - lo) : 0.5f;
+          // Position in the range: 0 = dark, 1 = bright
+          float f = hi - lo > 0.0f ? (x - lo) / (hi - lo) : 0.5f;
           if (id(wk_ldr_inverted).state) f = 1.0f - f;
           f = clamp(f, 0.0f, 1.0f);
           // Gentle curve: the eye notices changes in the dark more than in the light
           id(wk_ambient) = ${AMBIENT_MIN} + (1.0f - ${AMBIENT_MIN}) * powf(f, 0.6f);
           id(wk_ambient_pct).publish_state(f * 100.0f);
+          id(wk_ldr_min_sensor).publish_state(lo);
+          id(wk_ldr_max_sensor).publish_state(hi);
       - script.execute: wk_ambient_apply
 
   #
@@ -2357,6 +2499,121 @@ sensor:
     icon: mdi:brightness-percent
     state_class: measurement
     accuracy_decimals: 0
+
+  #
+  # Learned range of the light sensor and the backlight level actually set. They show, in
+  # Home Assistant, why the brightness is what it is (and whether the sensor sees the
+  # backlight itself).
+  #
+  - platform: template
+    id: wk_ldr_min_sensor
+    name: "Lichtsensor Minimum"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    state_class: measurement
+    entity_category: diagnostic
+    filters:
+      - delta: 0.003
+
+  - platform: template
+    id: wk_ldr_max_sensor
+    name: "Lichtsensor Maximum"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    state_class: measurement
+    entity_category: diagnostic
+    filters:
+      - delta: 0.003
+
+  - platform: template
+    name: "Display Helligkeit"
+    unit_of_measurement: "%"
+    icon: mdi:brightness-6
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 10s
+    entity_category: diagnostic
+    lambda: 'return id(backlight).remote_values.get_brightness() * 100.0f;'
+    filters:
+      - delta: 2
+
+  #
+  # Technical info
+  #
+  # The same values as the last settings page, in Home Assistant under "Diagnose"
+  #
+  - platform: wifi_signal
+    name: "WLAN Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    name: "Betriebszeit"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  # Free internal RAM, and the lowest value since boot (the one that shows a shortage)
+  - platform: template
+    name: "Freier Speicher"
+    unit_of_measurement: "kB"
+    icon: mdi:memory
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 30s
+    entity_category: diagnostic
+    lambda: 'return esp_get_free_internal_heap_size() / 1024.0f;'
+
+  - platform: template
+    name: "Freier Speicher Minimum"
+    unit_of_measurement: "kB"
+    icon: mdi:memory
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 60s
+    entity_category: diagnostic
+    lambda: 'return esp_get_minimum_free_heap_size() / 1024.0f;'
+
+#
+# https://esphome.io/components/text_sensor
+#
+# Technical info: the same values as the last settings page. Firmware, author, build and ESPHome
+# version never change while running, so they are published once at boot.
+#
+text_sensor:
+  - platform: template
+    id: wk_ts_firmware
+    name: "Firmware"
+    icon: mdi:tag
+    entity_category: diagnostic
+
+  - platform: template
+    id: wk_ts_author
+    name: "Autor"
+    icon: mdi:account
+    entity_category: diagnostic
+
+  - platform: template
+    id: wk_ts_build
+    name: "Build"
+    icon: mdi:calendar-clock
+    entity_category: diagnostic
+
+  - platform: template
+    id: wk_ts_esphome
+    name: "ESPHome Version"
+    icon: mdi:chip
+    entity_category: diagnostic
+
+  - platform: wifi_info
+    ip_address:
+      name: "IP-Adresse"
+      entity_category: diagnostic
+    ssid:
+      name: "WLAN Name"
+      entity_category: diagnostic
+    mac_address:
+      name: "MAC-Adresse"
+      entity_category: diagnostic
 
 #
 # Shared shape of the 3 alarm slots' weekday choice. ${n} below is
@@ -2375,6 +2632,21 @@ sensor:
 # https://esphome.io/components/select
 #
 select:
+
+  #
+  # Alarmton
+  #
+  # The tone of the alarm; chosen in the settings (last page) or in Home Assistant.
+  # Order matters: wk_tone_start uses the option index (files in the media_player above).
+  #
+  - platform: template
+    id: wk_alarm_sound
+    name: "Alarmton"
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    options: ["Bedside", "Beep", "Generic", "Stardust"]
+    initial_option: "Beep"
 
   #
   # Wecker 1 Tage
@@ -2475,8 +2747,9 @@ button:
     entity_category: diagnostic
     on_press:
       - lambda: |-
-          id(wk_ldr_lo) = id(wk_ldr_lo_saved) = ${AMBIENT_SEED_LOW};
-          id(wk_ldr_hi) = id(wk_ldr_hi_saved) = ${AMBIENT_SEED_HIGH};
+          // An empty range: the next reading starts it again with the starting values
+          id(wk_ldr_lo) = id(wk_ldr_min_saved) = 0.0f;
+          id(wk_ldr_hi) = id(wk_ldr_max_saved) = 0.0f;
           id(wk_ldr_loaded) = true;
 
 #
@@ -2521,7 +2794,8 @@ switch:
   #
   # Auto-Helligkeit
   #
-  # The light sensor scales the brightness of the settings above
+  # With this on, the light sensor alone sets the brightness; the standby and night brightness
+  # settings apply only with it off
   #
   - platform: template
     id: wk_auto_bright
@@ -3003,7 +3277,8 @@ lvgl:
     #
     # Settings
     #
-    # Five rows per page, three pages. The row widgets are shared by YAML anchors.
+    # Five rows per page, three pages, plus a fourth page with technical info. The row widgets are
+    # shared by YAML anchors.
     #
     - id: wk_page_settings
       bg_color: 0x111319
@@ -3031,7 +3306,7 @@ lvgl:
                   text_font: wk_f13
                   text_color: 0xF5F6FA
             on_click:
-              - lambda: 'id(wk_set_page) = (id(wk_set_page) + 1) % 3;'
+              - lambda: 'id(wk_set_page) = (id(wk_set_page) + 1) % 4;'
               - script.execute: wk_settings_show
         - button:
             x: 8
@@ -3294,7 +3569,7 @@ lvgl:
             id: wk_btn_location
             hidden: true
             x: 10
-            y: 164
+            y: 196
             width: 146
             height: 36
             pad_all: 0
@@ -3315,7 +3590,7 @@ lvgl:
             id: wk_btn_time
             hidden: true
             x: 164
-            y: 164
+            y: 196
             width: 146
             height: 36
             pad_all: 0
@@ -3330,6 +3605,164 @@ lvgl:
             on_click:
               - script.execute: wk_time_show
               - lvgl.page.show: wk_page_time
+
+        # Technical info (page 4); filled by wk_tech_show
+        - obj:
+            id: wk_tech_box
+            hidden: true
+            x: 0
+            y: 42
+            width: 320
+            height: 196
+            bg_opa: 0%
+            border_width: 0
+            pad_all: 0
+            scrollbar_mode: "OFF"
+            widgets:
+              - label:
+                  x: 10
+                  y: 0
+                  text: "Firmware"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_0
+                  x: 110
+                  y: 0
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 22
+                  text: "Autor"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_1
+                  x: 110
+                  y: 22
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 44
+                  text: "Build"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_2
+                  x: 110
+                  y: 44
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 66
+                  text: "ESPHome"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_3
+                  x: 110
+                  y: 66
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 88
+                  text: "IP-Adresse"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_4
+                  x: 110
+                  y: 88
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 110
+                  text: "WLAN"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_5
+                  x: 110
+                  y: 110
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 132
+                  text: "MAC-Adresse"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_6
+                  x: 110
+                  y: 132
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 154
+                  text: "Betriebszeit"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_7
+                  x: 110
+                  y: 154
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
+              - label:
+                  x: 10
+                  y: 176
+                  text: "Speicher"
+                  text_font: wk_f13
+                  text_color: 0x8C95A8
+              - label:
+                  id: wk_tech_val_8
+                  x: 110
+                  y: 176
+                  width: 200
+                  text_align: RIGHT
+                  long_mode: DOT
+                  text: ""
+                  text_font: wk_f13
+                  text_color: 0xF5F6FA
 
     #
     # Location
